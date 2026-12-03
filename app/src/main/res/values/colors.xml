@@ -9,4 +9,6 @@
     <color name="spot_accent">#3F6557</color>
     <color name="spot_border">#DFE6DD</color>
     <color name="spot_nav_indicator">#E8EEE8</color>
+    <color name="spot_danger">#B3261E</color>
+    <color name="spot_open_soft">#E3EFE8</color>
 </resources>

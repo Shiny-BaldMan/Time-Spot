@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private var lastRenderedLocation: Location? = null
     private var lastMapLoadAt = 0L
     private var locationUpdatesActive = false
+    private var oneShotListener: LocationListener? = null
     private var selectedTab = R.id.nav_map
     private val locationManager by lazy { getSystemService(LOCATION_SERVICE) as LocationManager }
     private val locationListener = object : LocationListener {
@@ -288,7 +289,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
         label(title, 26)
-        label(subtitle, 15)
+        if (subtitle.isNotBlank()) label(subtitle, 15)
     }
     private fun home() {
         selectedTab = R.id.nav_map
@@ -589,17 +590,191 @@ class MainActivity : AppCompatActivity() {
         selectedTab = R.id.nav_capsules
         page("capsules", "캡슐", "내가 묻었거나 친구가 공유한 기억입니다.")
         button("+ 새 캡슐") { compose() }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(listBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         if (accounts.currentUser == null) {
-            renderLocalCapsules()
+            renderLocalCapsules(listBox)
         } else {
-            val statusLabel = label("캡슐을 불러오는 중…")
+            capsuleListState(listBox, "캡슐을 불러오는 중…", loading = true)
             capsuleStore.listVisible().addOnCompleteListener { task ->
                 if (isFinishing || isDestroyed || screen != "capsules") return@addOnCompleteListener
-                body.removeView(statusLabel)
-                if (task.isSuccessful) renderCloudCapsules(task.result)
-                else label(accounts.errorMessage(task.exception))
+                if (task.isSuccessful) renderCloudCapsules(listBox, task.result)
+                else capsuleListState(listBox, accounts.errorMessage(task.exception))
             }
         }
+    }
+
+    /** Loading / empty / error placeholder for the capsule list. */
+    private fun capsuleListState(container: LinearLayout, message: String, loading: Boolean = false) {
+        container.removeAllViews()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(48), dp(16), dp(48))
+        }
+        if (loading) {
+            box.addView(ProgressBar(this).apply {
+                indeterminateTintList = ColorStateList.valueOf(getColor(R.color.spot_accent))
+            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { bottomMargin = dp(14) })
+        } else {
+            box.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_capsule)
+                alpha = 0.45f
+                contentDescription = null
+            }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(14) })
+        }
+        box.addView(TextView(this).apply {
+            text = message
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.spot_muted))
+        })
+        container.addView(box, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    /** One capsule as shown in the list, whatever its source. */
+    private class CapsuleCard(
+        val title: String,
+        val owner: String?,
+        val place: String,
+        val opensAt: Long,
+        val open: () -> Unit,
+        val delete: (() -> Unit)?
+    )
+
+    private fun renderCapsuleCards(container: LinearLayout, cards: List<CapsuleCard>) {
+        container.removeAllViews()
+        if (cards.isEmpty()) {
+            capsuleListState(container, "캡슐이 없습니다.\n첫 번째 기억을 묻어 보세요.")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val (opened, locked) = cards.partition { it.opensAt <= now }
+        fun section(title: String, items: List<CapsuleCard>) {
+            if (items.isEmpty()) return
+            container.addView(TextView(this).apply {
+                text = "$title  ${items.size}"
+                textSize = 14f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(getColor(R.color.spot_muted))
+                setPadding(dp(2), dp(14), 0, dp(8))
+            })
+            items.forEach { container.addView(capsuleCardView(it, now), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }) }
+        }
+        section("열람 가능", opened.sortedByDescending { it.opensAt })
+        section("기다리는 중", locked.sortedBy { it.opensAt })
+    }
+
+    private fun capsuleCardView(card: CapsuleCard, now: Long): View {
+        val isOpen = card.opensAt <= now
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(10), dp(14))
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.spot_surface))
+                setStroke(dp(1), getColor(if (isOpen) R.color.spot_accent else R.color.spot_border))
+                cornerRadius = dp(16).toFloat()
+            }
+            isClickable = true
+            isFocusable = true
+            foreground = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground)).run {
+                getDrawable(0).also { recycle() }
+            }
+            setOnClickListener { card.open() }
+        }
+
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(TextView(this).apply {
+            text = if (isOpen) "열람 가능" else "잠김"
+            textSize = 12f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(getColor(if (isOpen) R.color.spot_accent else R.color.spot_muted))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                setColor(getColor(if (isOpen) R.color.spot_open_soft else R.color.spot_nav_indicator))
+                cornerRadius = dp(99).toFloat()
+            }
+        })
+        top.addView(TextView(this).apply {
+            text = if (isOpen) "" else remainingText(card.opensAt - now)
+            textSize = 13f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(getColor(R.color.spot_ink))
+            setPadding(dp(10), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        card.delete?.let { delete ->
+            top.addView(ImageButton(this).apply {
+                setImageResource(R.drawable.ic_friend_delete)
+                imageTintList = ColorStateList.valueOf(getColor(R.color.spot_muted))
+                contentDescription = "캡슐 삭제"
+                background = null
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener { delete() }
+            }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        } ?: top.addView(View(this), LinearLayout.LayoutParams(0, dp(40)))
+        root.addView(top, LinearLayout.LayoutParams(-1, -2))
+
+        root.addView(TextView(this).apply {
+            text = card.title
+            textSize = 18f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(getColor(R.color.spot_ink))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(6), dp(6), 0)
+        })
+        card.owner?.let {
+            root.addView(TextView(this).apply {
+                text = "${it}님이 공유한 캡슐"
+                textSize = 13f
+                setTextColor(getColor(R.color.spot_accent))
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        root.addView(View(this).apply { setBackgroundColor(getColor(R.color.spot_border)) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(12); bottomMargin = dp(10); marginEnd = dp(6) })
+        fun meta(name: String, value: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(TextView(this@MainActivity).apply {
+                text = name
+                textSize = 13f
+                setTextColor(getColor(R.color.spot_muted))
+            }, LinearLayout.LayoutParams(dp(56), -2))
+            addView(TextView(this@MainActivity).apply {
+                text = value
+                textSize = 14f
+                setTextColor(getColor(R.color.spot_ink))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            setPadding(0, dp(2), dp(6), dp(2))
+        }
+        root.addView(meta("장소", card.place.ifBlank { "-" }))
+        root.addView(meta("열람일", dates.format(card.opensAt)))
+        return root
+    }
+
+    private fun remainingText(millis: Long): String {
+        val minutes = (millis + 59_999) / 60_000
+        val hours = minutes / 60
+        val days = hours / 24
+        return when {
+            days >= 1 -> "D-$days"
+            hours >= 1 -> "${hours}시간 ${minutes % 60}분 남음"
+            else -> "${minutes}분 남음"
+        }
+    }
+
+    private fun confirmCapsuleDelete(message: String, onConfirm: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("캡슐 삭제")
+            .setMessage(message)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("삭제") { _, _ -> onConfirm() }
+            .show()
     }
 
     private fun requestCurrentLocation() {
@@ -664,6 +839,63 @@ class MainActivity : AppCompatActivity() {
         map.evaluateJavascript("updateMapLocation($lat, $lon)", null)
         lastRenderedLocation = Location(location)
         lastMapLoadAt = System.currentTimeMillis()
+    }
+
+    /** Gets one fresh location fix (used when saving a capsule), falling back to the last known one. */
+    private fun fetchCurrentLocation(onResult: (Location?, String?) -> Unit) {
+        val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) {
+            requestPermissions(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                LOCATION_PERMISSION_REQUEST
+            )
+            onResult(null, "캡슐 위치를 저장하려면 위치 권한이 필요해요. 허용한 뒤 다시 저장해 주세요.")
+            return
+        }
+        val providers = buildList {
+            if (fine && runCatching { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) add(LocationManager.GPS_PROVIDER)
+            if (runCatching { locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) add(LocationManager.NETWORK_PROVIDER)
+        }
+        if (providers.isEmpty()) {
+            onResult(null, "위치 서비스를 켜면 캡슐 위치를 저장할 수 있어요.")
+            return
+        }
+        val lastKnown = providers.mapNotNull { runCatching { locationManager.getLastKnownLocation(it) }.getOrNull() }
+            .maxByOrNull { it.time }
+        if (lastKnown != null && System.currentTimeMillis() - lastKnown.time < 60_000L) {
+            currentLocation = lastKnown
+            onResult(lastKnown, null)
+            return
+        }
+        oneShotListener?.let { runCatching { locationManager.removeUpdates(it) } }
+        val handler = android.os.Handler(Looper.getMainLooper())
+        var done = false
+        lateinit var listener: LocationListener
+        fun finish(fix: Location?) {
+            if (done) return
+            done = true
+            handler.removeCallbacksAndMessages(null)
+            runCatching { locationManager.removeUpdates(listener) }
+            if (oneShotListener === listener) oneShotListener = null
+            val result = fix ?: lastKnown ?: currentLocation
+            if (result != null) currentLocation = result
+            onResult(result, if (result == null) "현재 위치를 확인할 수 없어요. 잠시 후 다시 시도해 주세요." else null)
+        }
+        listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) = finish(location)
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+            override fun onProviderEnabled(provider: String) = Unit
+            override fun onProviderDisabled(provider: String) = Unit
+        }
+        oneShotListener = listener
+        try {
+            providers.forEach { locationManager.requestLocationUpdates(it, 0L, 0f, listener, Looper.getMainLooper()) }
+        } catch (_: SecurityException) {
+            finish(null)
+            return
+        }
+        handler.postDelayed({ finish(null) }, 10_000L)
     }
 
     private fun stopLocationUpdates() {
@@ -795,7 +1027,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun showLocationPreview(lat: Double, lng: Double) {
+        fun showLocationPreview(location: Location) {
+            val lat = location.latitude
+            val lng = location.longitude
+            val accuracy = if (location.hasAccuracy()) location.accuracy.toDouble().coerceAtMost(500.0) else 0.0
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(22), dp(4), dp(22), 0)
+            }
+            container.addView(TextView(this).apply {
+                text = "지도에 찍힌 핀이 지금 계신 위치예요.\n이 자리에 캡슐을 묻을까요?"
+                textSize = 14f
+                setTextColor(getColor(R.color.spot_muted))
+            })
+            val mapFrame = FrameLayout(this).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), getColor(R.color.spot_border))
+                    cornerRadius = dp(14).toFloat()
+                }
+                clipToOutline = true
+            }
             val mapPreview = WebView(this).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -806,27 +1058,36 @@ class MainActivity : AppCompatActivity() {
                     <script>
                     function initMap(){
                       const point={lat:$lat,lng:$lng};
-                      const map=new google.maps.Map(document.getElementById('map'),{center:point,zoom:16,disableDefaultUI:true,zoomControl:true});
-                      new google.maps.Marker({position:point,map:map,title:'캡슐을 묻을 위치'});
+                      const map=new google.maps.Map(document.getElementById('map'),{center:point,zoom:17,disableDefaultUI:true,zoomControl:true,gestureHandling:'greedy'});
+                      if ($accuracy > 0) {
+                        new google.maps.Circle({map:map,center:point,radius:$accuracy,fillColor:'#3F6557',fillOpacity:0.12,strokeColor:'#3F6557',strokeOpacity:0.35,strokeWeight:1});
+                      }
+                      new google.maps.Marker({position:point,map:map,title:'캡슐을 묻을 위치',animation:google.maps.Animation.DROP});
                     }
                     </script><script async defer src="https://maps.googleapis.com/maps/api/js?key=AIzaSyC3a4FBTAdKaR9BMSVUd-UmpFBcNrrdUWg&callback=initMap"></script>
                     </head><body><div id="map"></div></body></html>
                 """.trimIndent(), "text/html", "UTF-8", null)
             }
+            mapFrame.addView(mapPreview, FrameLayout.LayoutParams(-1, -1))
+            container.addView(mapFrame, LinearLayout.LayoutParams(-1, dp(320)).apply { topMargin = dp(12) })
+            container.addView(TextView(this).apply {
+                text = String.format(Locale.US, "위도 %.5f · 경도 %.5f", lat, lng)
+                textSize = 12f
+                setTextColor(getColor(R.color.spot_muted))
+                setPadding(0, dp(8), 0, 0)
+            })
             val locationDialog = AlertDialog.Builder(this)
                 .setTitle("캡슐 위치 확인")
-                .setMessage("지도에 표시된 핀이 캡슐을 묻을 위치인지 확인해 주세요.")
-                .setView(mapPreview)
+                .setView(container)
                 .setNegativeButton("취소", null)
-                .setPositiveButton("위치 확인", null)
+                .setPositiveButton("이 위치에 묻기", null)
                 .create()
             locationDialog.setOnShowListener {
-                locationDialog.window?.setLayout(-1, dp(560))
                 locationDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                     locationDialog.dismiss()
                     AlertDialog.Builder(this)
                         .setTitle("캡슐을 저장할까요?")
-                        .setMessage("한번 묻은 캡슐은 열람 전까지 수정하거나 삭제할 수 없습니다.")
+                        .setMessage("한번 묻은 캡슐은 열람 시간이 될 때까지 수정하거나 삭제할 수 없어요.")
                         .setNegativeButton("돌아가기", null)
                         .setPositiveButton("확인") { _, _ -> storeCapsule(lat, lng) }
                         .show()
@@ -850,12 +1111,18 @@ class MainActivity : AppCompatActivity() {
                 content.text.isBlank() -> content.error = "내용을 입력해 주세요."
                 opensAt.timeInMillis <= System.currentTimeMillis() -> Toast.makeText(this, "미래 시간을 선택해 주세요.", Toast.LENGTH_SHORT).show()
                 else -> {
-                    val location = currentLocation
-                    if (location == null) {
-                        Toast.makeText(this, "현재 위치를 확인할 수 없어요. 지도에서 위치를 확인한 뒤 다시 시도해 주세요.", Toast.LENGTH_LONG).show()
-                        return@button
+                    saveButton?.isEnabled = false
+                    saveButton?.text = "현재 위치 확인 중…"
+                    fetchCurrentLocation { location, error ->
+                        if (isFinishing || isDestroyed || screen != "compose") return@fetchCurrentLocation
+                        saveButton?.isEnabled = true
+                        saveButton?.text = "캡슐 저장"
+                        if (location == null) {
+                            Toast.makeText(this, error ?: "현재 위치를 확인할 수 없어요.", Toast.LENGTH_LONG).show()
+                        } else {
+                            showLocationPreview(location)
+                        }
                     }
-                    showLocationPreview(location.latitude, location.longitude)
                 }
             }
         }
@@ -1060,15 +1327,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun settings() {
         selectedTab = R.id.nav_settings
-        page("settings", "설정", accounts.nickname?.let { "${it} 계정으로 로그인 중이에요." } ?: "로그인 없이 체험 중이에요.")
+        page("settings", "설정", "")
         label("계정", 21)
         if (accounts.currentUser != null) {
             label("닉네임 · ${accounts.nickname}")
-            button("로그아웃") {
-                accounts.signOut()
-                selectedTab = R.id.nav_map
-                auth()
-            }
         } else {
             button("로그인 · 회원가입") { auth() }
         }
@@ -1078,8 +1340,20 @@ class MainActivity : AppCompatActivity() {
         button("위치 권한 설정 열기") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
-        label("위치 권한은 지도 표시용입니다. 지도를 불러올 때 현재 좌표가 OpenStreetMap으로 전송됩니다.")
-        label("캡슐은 열람 시간과 공유 대상에 따라 Firestore에서 관리됩니다.")
+        label("위치 권한은 지도 표시와 캡슐 위치 저장에 사용됩니다. 지도를 불러올 때 현재 좌표가 Google 지도로 전송됩니다.", 14)
+        label("캡슐은 열람 시간과 공유 대상에 따라 Firestore에서 관리됩니다.", 14)
+        if (accounts.currentUser != null) {
+            // Spacer pushes the logout button to the bottom of the screen.
+            body.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+            button("로그아웃") {
+                accounts.signOut()
+                selectedTab = R.id.nav_map
+                auth()
+            }.apply {
+                setTextColor(getColor(R.color.spot_danger))
+                (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16)
+            }
+        }
     }
 
     private fun promptFriendRequest() {
@@ -1117,31 +1391,68 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun renderLocalCapsules() {
+    private fun renderLocalCapsules(container: LinearLayout) {
         val items = capsules()
-        if (items.length() == 0) label("아직 묻은 캡슐이 없어요. 첫 번째 기억을 남겨 보세요.")
-        for (index in items.length() - 1 downTo 0) {
+        val now = System.currentTimeMillis()
+        val cards = (0 until items.length()).map { index ->
             val item = items.getJSONObject(index)
-            val state = if (System.currentTimeMillis() < item.getLong("opensAt")) "잠김" else "열람 가능"
-            button("[$state] ${item.getString("title")}\n${item.getString("place")} · ${dates.format(item.getLong("opensAt"))}") { detail(item) }
+            val opensAt = item.getLong("opensAt")
+            CapsuleCard(
+                title = item.getString("title"),
+                owner = null,
+                place = item.optString("place"),
+                opensAt = opensAt,
+                open = { detail(item) },
+                delete = if (opensAt <= now) {
+                    {
+                        confirmCapsuleDelete("'${item.getString("title")}' 캡슐을 삭제할까요?\n삭제한 캡슐은 되돌릴 수 없어요.") {
+                            val current = capsules()
+                            val kept = JSONArray()
+                            for (i in 0 until current.length()) if (i != index) kept.put(current.get(i))
+                            prefs.edit().putString("capsules", kept.toString()).apply()
+                            capsuleList()
+                        }
+                    }
+                } else null
+            )
         }
+        renderCapsuleCards(container, cards)
     }
 
-    private fun renderCloudCapsules(items: List<SharedCapsule>) {
-        if (items.isEmpty()) {
-            label("아직 캡슐이 없어요. 첫 기억을 남기거나 친구에게 공유받아 보세요.")
-            return
-        }
-        items.sortedByDescending { it.opensAtMillis }.forEach { item ->
+    private fun renderCloudCapsules(container: LinearLayout, items: List<SharedCapsule>) {
+        val now = System.currentTimeMillis()
+        val cards = items.map { item ->
             val own = item.ownerUid == accounts.currentUser?.uid
-            val state = if (System.currentTimeMillis() < item.opensAtMillis) "잠김" else "열람 가능"
-            val rawTitle = if (own) item.title else "${item.ownerNickname}님의 캡슐 · ${item.title}"
-            val displayTitle = "[$state] $rawTitle"
-            button("$displayTitle\n${item.place} · ${dates.format(item.opensAtMillis)}") {
-                detail(JSONObject().put("title", rawTitle).put("place", item.place)
-                    .put("content", item.content).put("opensAt", item.opensAtMillis))
-            }
+            CapsuleCard(
+                title = item.title,
+                owner = if (own) null else item.ownerNickname,
+                place = item.place,
+                opensAt = item.opensAtMillis,
+                open = {
+                    val title = if (own) item.title else "${item.ownerNickname}님의 캡슐 · ${item.title}"
+                    detail(JSONObject().put("title", title).put("place", item.place)
+                        .put("content", item.content).put("opensAt", item.opensAtMillis))
+                },
+                delete = if (item.opensAtMillis <= now) {
+                    {
+                        val message = if (own) "'${item.title}' 캡슐을 삭제할까요?\n공유한 친구의 목록에서도 사라지며 되돌릴 수 없어요."
+                        else "'${item.title}' 캡슐을 내 목록에서 삭제할까요?"
+                        confirmCapsuleDelete(message) {
+                            capsuleStore.delete(item).addOnCompleteListener { task ->
+                                if (isFinishing || isDestroyed) return@addOnCompleteListener
+                                if (task.isSuccessful) {
+                                    Toast.makeText(this, "캡슐을 삭제했어요.", Toast.LENGTH_SHORT).show()
+                                    if (screen == "capsules") capsuleList()
+                                } else {
+                                    Toast.makeText(this, accounts.errorMessage(task.exception), Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                } else null
+            )
         }
+        renderCapsuleCards(container, cards)
     }
 
     private fun capsules() = JSONArray(prefs.getString("capsules", "[]") ?: "[]")
@@ -1192,6 +1503,8 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onDestroy() {
         stopLocationUpdates()
+        oneShotListener?.let { runCatching { locationManager.removeUpdates(it) } }
+        oneShotListener = null
         mapWebView?.apply { stopLoading(); destroy() }
         mapWebView = null
         timer?.cancel()

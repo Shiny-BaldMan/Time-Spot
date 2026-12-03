@@ -93,6 +93,34 @@ class CapsuleRepository {
         }
     }
 
+    /**
+     * Deletes a capsule once it can be opened.
+     * Own capsule: removes the capsule and the friends' share references.
+     * Friend's capsule: removes it from my list only.
+     */
+    fun delete(capsule: SharedCapsule): Task<Void> {
+        val uid = auth.currentUser?.uid ?: return Tasks.forException(IllegalStateException("로그인이 필요해요."))
+        if (capsule.opensAtMillis > System.currentTimeMillis()) {
+            return Tasks.forException(IllegalStateException("열람 시간이 지난 캡슐만 삭제할 수 있어요."))
+        }
+        if (capsule.ownerUid != uid) {
+            return db.collection("users").document(uid)
+                .collection("sharedCapsules").document(capsule.id).delete()
+        }
+        return db.collection("capsules").document(capsule.id).delete().continueWithTask { removed ->
+            if (!removed.isSuccessful) {
+                return@continueWithTask Tasks.forException<Void>(removed.exception ?: IllegalStateException("캡슐을 삭제하지 못했어요."))
+            }
+            // Best effort: a friend may already have removed their reference.
+            val refs = capsule.sharedWith.distinct().map { friendUid ->
+                db.collection("users").document(friendUid)
+                    .collection("sharedCapsules").document(capsule.id).delete()
+                    .continueWith { null }
+            }
+            Tasks.whenAll(refs)
+        }
+    }
+
     private fun DocumentSnapshot.toCapsule(): SharedCapsule? {
         val opensAt = getTimestamp("opensAt") ?: return null
         return SharedCapsule(

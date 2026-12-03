@@ -163,7 +163,10 @@ service cloud.firestore {
       allow get, list: if canRead();
       allow create: if signedIn() && validCapsule();
       allow update: if false;
-      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      // Capsules can be deleted only after they become openable.
+      allow delete: if signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && resource.data.opensAt <= request.time;
     }
   }
 }
