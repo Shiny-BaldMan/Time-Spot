@@ -145,6 +145,7 @@ service cloud.firestore {
           && request.resource.data.place.size() <= 100
           && request.resource.data.content.size() <= 5000
           && request.resource.data.opensAt is timestamp
+          && request.resource.data.opensAt > request.time
           && request.resource.data.sharedWith is list
           && request.resource.data.sharedWith.size() <= 8
           && request.resource.data.lat is number
@@ -156,7 +157,9 @@ service cloud.firestore {
         return signedIn() && (
           resource.data.ownerUid == request.auth.uid
           || (request.auth.uid in resource.data.sharedWith
-            && areFriends(resource.data.ownerUid, request.auth.uid))
+            && areFriends(resource.data.ownerUid, request.auth.uid)
+            // Friends can read the content only after the opening time.
+            && resource.data.opensAt <= request.time)
         );
       }
 

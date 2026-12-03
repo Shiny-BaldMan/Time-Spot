@@ -76,7 +76,28 @@ class CapsuleRepository {
         return Tasks.whenAll(mine, sharedRefs).continueWithTask { loaded ->
             if (!loaded.isSuccessful) return@continueWithTask Tasks.forException(loaded.exception ?: IllegalStateException("캡슐을 불러오지 못했어요."))
             val ownCapsules = mine.result.documents.mapNotNull { it.toCapsule() }
+            val now = System.currentTimeMillis()
             val sharedReads: List<Task<SharedCapsule?>> = sharedRefs.result.documents.map { reference ->
+                val opensAt = reference.getTimestamp("opensAt")?.toDate()?.time ?: Long.MAX_VALUE
+                val ownerUid = reference.getString("ownerUid")
+                if (opensAt > now && ownerUid != null) {
+                    // Locked: the capsule itself is unreadable until it opens, so list it
+                    // from the share reference only (owner + opening time, no content).
+                    return@map db.collection("users").document(ownerUid).get(Source.SERVER).continueWith { profile ->
+                        SharedCapsule(
+                            id = reference.id,
+                            ownerUid = ownerUid,
+                            ownerNickname = (if (profile.isSuccessful) profile.result.getString("nickname") else null) ?: "친구",
+                            title = "아직 열 수 없는 캡슐",
+                            place = "",
+                            content = "",
+                            opensAtMillis = opensAt,
+                            sharedWith = emptyList(),
+                            lat = 0.0, // 0 = unknown; the map skips it
+                            lng = 0.0
+                        )
+                    }
+                }
                 db.collection("capsules").document(reference.id).get(Source.SERVER).continueWith { read ->
                     // A removed friendship makes a stale share reference unreadable; skip it safely.
                     if (!read.isSuccessful) null else read.result.toCapsule()

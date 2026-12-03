@@ -1426,7 +1426,7 @@ class MainActivity : AppCompatActivity() {
             CapsuleCard(
                 title = item.title,
                 owner = if (own) null else item.ownerNickname,
-                place = item.place,
+                place = item.place.ifBlank { if (own) "" else "열람 시간이 되면 공개돼요" },
                 opensAt = item.opensAtMillis,
                 open = {
                     val title = if (own) item.title else "${item.ownerNickname}님의 캡슐 · ${item.title}"
