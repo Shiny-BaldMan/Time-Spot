@@ -121,10 +121,19 @@ fun renderOpenDetail(activity: AppCompatActivity, body: LinearLayout, detail: Ca
     }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
 }
 
+/** Photos of one opened capsule, shared by the inline pager and the full-screen viewer as they load. */
+class PhotoSet(size: Int) {
+    val bitmaps = arrayOfNulls<Bitmap>(size)
+    val failed = BooleanArray(size)
+    val adapters = mutableListOf<RecyclerView.Adapter<*>>()
+    val size get() = bitmaps.size
+    fun changed(index: Int) = adapters.forEach { it.notifyItemChanged(index) }
+}
+
 private fun addPhotoPager(activity: AppCompatActivity, body: LinearLayout, refs: List<String>, loader: PhotoLoader) {
-    val bitmaps = arrayOfNulls<Bitmap>(refs.size)
-    val failed = BooleanArray(refs.size)
-    val adapter = PhotoAdapter(refs.size, bitmaps, failed, fit = false) { index -> showPhotoViewer(activity, bitmaps.toList(), index) }
+    val photos = PhotoSet(refs.size)
+    val adapter = PhotoAdapter(photos, fit = false) { index -> showPhotoViewer(activity, photos, index) }
+    photos.adapters.add(adapter)
     val pager = ViewPager2(activity).apply {
         this.adapter = adapter
         background = GradientDrawable().apply {
@@ -158,9 +167,9 @@ private fun addPhotoPager(activity: AppCompatActivity, body: LinearLayout, refs:
     refs.forEachIndexed { index, ref ->
         loader.load(ref) { bytes ->
             if (activity.isFinishing || activity.isDestroyed) return@load
-            bitmaps[index] = bytes?.let { decodeForWidth(it, edge) }
-            failed[index] = bitmaps[index] == null
-            adapter.notifyItemChanged(index)
+            photos.bitmaps[index] = bytes?.let { decodeForWidth(it, edge) }
+            photos.failed[index] = photos.bitmaps[index] == null
+            photos.changed(index)
         }
     }
 }
@@ -174,8 +183,9 @@ private fun decodeForWidth(bytes: ByteArray, edge: Int): Bitmap? {
 }
 
 /** Full-screen photo viewer: black background, swipe between photos, close button. */
-fun showPhotoViewer(activity: AppCompatActivity, bitmaps: List<Bitmap?>, start: Int) {
+fun showPhotoViewer(activity: AppCompatActivity, photos: PhotoSet, start: Int) {
     val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+    val bitmaps = photos.bitmaps
     val label = TextView(activity).apply {
         textSize = 14f
         setTextColor(Color.WHITE)
@@ -183,7 +193,7 @@ fun showPhotoViewer(activity: AppCompatActivity, bitmaps: List<Bitmap?>, start: 
         visibility = if (bitmaps.size > 1) View.VISIBLE else View.GONE
     }
     val pager = ViewPager2(activity).apply {
-        adapter = PhotoAdapter(bitmaps.size, bitmaps.toTypedArray(), BooleanArray(bitmaps.size), fit = true) { }
+        adapter = PhotoAdapter(photos, fit = true) { }.also { live -> photos.adapters.add(live) }
         setCurrentItem(start, false)
         registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) { label.text = CapsuleDetailText.pageLabel(position, bitmaps.size) }
@@ -209,20 +219,19 @@ fun showPhotoViewer(activity: AppCompatActivity, bitmaps: List<Bitmap?>, start: 
             setMargins(0, activity.dp(40), activity.dp(16), 0)
         })
     }
+    dialog.setOnDismissListener { photos.adapters.remove(pager.adapter) }
     dialog.setContentView(root)
     dialog.show()
 }
 
 private class PhotoAdapter(
-    private val count: Int,
-    private val bitmaps: Array<Bitmap?>,
-    private val failed: BooleanArray,
+    private val photos: PhotoSet,
     private val fit: Boolean,
     private val onTap: (Int) -> Unit
 ) : RecyclerView.Adapter<PhotoAdapter.Holder>() {
     class Holder(val frame: FrameLayout, val image: ImageView, val status: TextView) : RecyclerView.ViewHolder(frame)
 
-    override fun getItemCount() = count
+    override fun getItemCount() = photos.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val context: Context = parent.context
@@ -243,11 +252,11 @@ private class PhotoAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
-        val bitmap = bitmaps[position]
+        val bitmap = photos.bitmaps[position]
         holder.image.setImageBitmap(bitmap)
         holder.image.contentDescription = "캡슐 사진 ${position + 1}"
         holder.status.visibility = if (bitmap == null) View.VISIBLE else View.GONE
-        holder.status.text = if (failed[position]) "사진을 불러오지 못했어요" else "사진을 불러오는 중…"
+        holder.status.text = if (photos.failed[position]) "사진을 불러오지 못했어요" else "사진을 불러오는 중…"
         holder.frame.setOnClickListener { if (bitmap != null) onTap(position) }
     }
 }

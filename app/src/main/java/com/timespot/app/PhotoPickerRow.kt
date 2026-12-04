@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -14,13 +16,22 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.android.material.button.MaterialButton
+import java.util.concurrent.Executor
 
 /**
  * Compose-screen photo picking: the "+ 사진 추가 (n/5)" button plus a row of removable thumbnails.
  * The caller owns the button (so it keeps the app's button style) and launches the picker.
  */
-class PhotoPickerRow(private val context: Context, private val addButton: MaterialButton) {
+class PhotoPickerRow(
+    private val context: Context,
+    private val addButton: MaterialButton,
+    /** Thumbnails are decoded here: picker items can be large or even cloud-backed. */
+    private val decoder: Executor
+) {
     val uris = mutableListOf<Uri>()
+    private val thumbnails = HashMap<Uri, Bitmap?>()
+    private val loading = HashSet<Uri>()
+    private val main = Handler(Looper.getMainLooper())
     private val thumbs = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     val view: HorizontalScrollView = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
@@ -63,7 +74,7 @@ class PhotoPickerRow(private val context: Context, private val addButton: Materi
                     cornerRadius = context.dp(12).toFloat()
                 }
                 clipToOutline = true
-                setImageBitmap(thumbnail(uri, size))
+                setImageBitmap(thumbnails[uri])
                 contentDescription = "선택한 사진 ${index + 1}"
             }, FrameLayout.LayoutParams(size, size))
             frame.addView(TextView(context).apply {
@@ -84,6 +95,16 @@ class PhotoPickerRow(private val context: Context, private val addButton: Materi
                 setMargins(0, context.dp(4), context.dp(4), 0)
             })
             thumbs.addView(frame, LinearLayout.LayoutParams(size, size).apply { marginEnd = context.dp(8) })
+            if (uri !in thumbnails && loading.add(uri)) {
+                decoder.execute {
+                    val bitmap = thumbnail(uri, size)
+                    main.post {
+                        loading.remove(uri)
+                        thumbnails[uri] = bitmap
+                        if (uri in uris) render()
+                    }
+                }
+            }
         }
     }
 

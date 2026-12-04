@@ -482,7 +482,7 @@ class MainActivity : AppCompatActivity() {
         }
         val photoRow = PhotoPickerRow(this, button("") {
             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        })
+        }, photoWork)
         body.addView(photoRow.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
         onPhotosPicked = { picked ->
             if (screen == "compose" && picked.isNotEmpty() && photoRow.add(picked)) {
