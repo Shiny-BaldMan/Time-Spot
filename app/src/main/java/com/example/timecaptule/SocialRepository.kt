@@ -49,17 +49,26 @@ class SocialRepository {
             Tasks.whenAll(relationTask, outgoingTask, incomingTask).continueWithTask checks@{ checks ->
                 if (!checks.isSuccessful) return@checks Tasks.forException(checks.exception ?: IllegalStateException("친구 요청 상태를 확인하지 못했어요."))
                 if (relationTask.result.exists()) return@checks Tasks.forException(IllegalStateException("이미 친구인 사용자예요."))
-                if (outgoingTask.result.exists()) return@checks Tasks.forException(IllegalStateException("이미 보낸 요청이 있어요."))
-                if (incomingTask.result.exists()) return@checks Tasks.forException(IllegalStateException("상대가 먼저 보낸 요청이 있어요. 받은 요청에서 수락해 주세요."))
+                // Only a pending request blocks a new one. Accepted or rejected requests stay behind
+                // as documents (e.g. after a friend is removed) and are cleared before sending again.
+                val outgoing = outgoingTask.result
+                val incoming = incomingTask.result
+                if (outgoing.getString("status") == "pending") return@checks Tasks.forException(IllegalStateException("이미 보낸 요청이 있어요."))
+                if (incoming.getString("status") == "pending") return@checks Tasks.forException(IllegalStateException("상대가 먼저 보낸 요청이 있어요. 받은 요청에서 수락해 주세요."))
                 val targetNickname = lookup.result.getString("nickname") ?: nickname
-                outgoingRef.set(mapOf(
-                    "fromUid" to uid,
-                    "toUid" to targetUid,
-                    "fromNickname" to myNickname,
-                    "toNickname" to targetNickname,
-                    "status" to "pending",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )).continueWith { saved ->
+                val cleanup = db.batch()
+                listOf(outgoing, incoming).filter { it.exists() }.forEach { cleanup.delete(it.reference) }
+                cleanup.commit().continueWithTask cleared@{ cleared ->
+                    if (!cleared.isSuccessful) return@cleared Tasks.forException<Void>(cleared.exception ?: IllegalStateException("이전 친구 요청 기록을 정리하지 못했어요."))
+                    outgoingRef.set(mapOf(
+                        "fromUid" to uid,
+                        "toUid" to targetUid,
+                        "fromNickname" to myNickname,
+                        "toNickname" to targetNickname,
+                        "status" to "pending",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    ))
+                }.continueWith { saved ->
                     if (!saved.isSuccessful) throw saved.exception ?: IllegalStateException("친구 요청을 보내지 못했어요.")
                     Friend(targetUid, targetNickname)
                 }
