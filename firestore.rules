@@ -147,12 +147,21 @@ service cloud.firestore {
     }
 
     match /capsules/{capsuleId} {
+      // photoPaths[i] must be exactly this capsule's own i-th photo path (see storage.rules).
+      function photoPathOk(i) {
+        return request.resource.data.photoPaths.size() <= i
+          || request.resource.data.photoPaths[i]
+            == 'capsules/' + request.auth.uid + '/' + capsuleId + '/' + string(i) + '.jpg';
+      }
+
       function validCapsule() {
         return request.resource.data.keys().hasOnly([
           'ownerUid', 'ownerNickname', 'title', 'place', 'content', 'opensAt', 'sharedWith', 'createdAt', 'lat', 'lng', 'photoPaths'
         ])
           && (!('photoPaths' in request.resource.data)
-            || (request.resource.data.photoPaths is list && request.resource.data.photoPaths.size() <= 5))
+            || (request.resource.data.photoPaths is list
+              && request.resource.data.photoPaths.size() <= 5
+              && photoPathOk(0) && photoPathOk(1) && photoPathOk(2) && photoPathOk(3) && photoPathOk(4)))
           && request.resource.data.ownerUid == request.auth.uid
           && request.resource.data.ownerNickname is string
           && request.resource.data.title is string

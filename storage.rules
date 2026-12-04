@@ -8,9 +8,9 @@ service firebase.storage {
     match /capsules/{ownerUid}/{capsuleId}/{file} {
       function signedIn() { return request.auth != null; }
       function isOwner() { return signedIn() && request.auth.uid == ownerUid; }
-      function capsule() {
-        return firestore.get(/databases/(default)/documents/capsules/$(capsuleId)).data;
-      }
+      function capsulePath() { return /databases/(default)/documents/capsules/$(capsuleId); }
+      function capsuleExists() { return firestore.exists(capsulePath()); }
+      function capsule() { return firestore.get(capsulePath()).data; }
       function areFriends(uidA, uidB) {
         return firestore.exists(/databases/(default)/documents/friendships/$(uidA + '__' + uidB))
           || firestore.exists(/databases/(default)/documents/friendships/$(uidB + '__' + uidA));
@@ -24,12 +24,16 @@ service firebase.storage {
       }
 
       allow read: if isOwner() || friendCanRead();
+      // Uploads happen before the capsule document exists; once it exists the capsule is sealed.
       allow create: if isOwner()
+        && capsuleId.matches('[A-Za-z0-9]{20}')
+        && !capsuleExists()
         && file.matches('[0-4][.]jpg')
         && request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
       allow update: if false;
-      allow delete: if isOwner();
+      // Rollback (no document yet) or cleanup after the capsule is deleted/opened; never while sealed.
+      allow delete: if isOwner() && (!capsuleExists() || capsule().opensAt <= request.time);
     }
 
     match /{allPaths=**} {

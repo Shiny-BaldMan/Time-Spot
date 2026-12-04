@@ -1062,7 +1062,8 @@ class MainActivity : AppCompatActivity() {
     private fun capsules() = JSONArray(prefs.getString("capsules", "[]") ?: "[]")
     private fun photoRefsOf(item: JSONObject): List<String> {
         val photos = item.optJSONArray("photos") ?: return emptyList()
-        return CapsulePhotos.photoPathsFrom((0 until photos.length()).map { photos.opt(it) })
+        return (0 until photos.length()).mapNotNull { photos.opt(it) as? String }
+            .filter { it.isNotBlank() }.take(CapsulePhotos.MAX_PHOTOS)
     }
     private fun label(value: String, size: Int = 16): TextView = TextView(this).apply {
         text = value

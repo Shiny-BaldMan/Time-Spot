@@ -31,7 +31,14 @@ data class SharedCapsule(
 class CapsuleRepository {
     private val auth = FirebaseAuth.getInstance()
     private val db = FirebaseFirestore.getInstance()
-    private val storage by lazy { FirebaseStorage.getInstance() }
+    private val storage by lazy {
+        // Default retries run for minutes offline; fail fast so the save button comes back.
+        FirebaseStorage.getInstance().apply {
+            maxUploadRetryTimeMillis = RETRY_LIMIT_MILLIS
+            maxOperationRetryTimeMillis = RETRY_LIMIT_MILLIS
+            maxDownloadRetryTimeMillis = RETRY_LIMIT_MILLIS
+        }
+    }
 
     fun create(
         title: String,
@@ -80,7 +87,9 @@ class CapsuleRepository {
         paths.forEach { storage.reference.child(it).delete() }
     }
 
-    fun loadPhoto(path: String): Task<ByteArray> = storage.reference.child(path).getBytes(CapsulePhotos.MAX_BYTES)
+    fun loadPhoto(path: String): Task<ByteArray> =
+        runCatching { storage.reference.child(path).getBytes(CapsulePhotos.MAX_BYTES) }
+            .getOrElse { Tasks.forException(IllegalArgumentException("사진 경로가 올바르지 않아요.", it)) }
 
     private fun writeCapsule(
         uid: String,
@@ -212,13 +221,15 @@ class CapsuleRepository {
             sharedWith = get("sharedWith") as? List<String> ?: emptyList(),
             lat = getDouble("lat") ?: 37.5,
             lng = getDouble("lng") ?: 126.9,
-            photoPaths = CapsulePhotos.photoPathsFrom(get("photoPaths")),
+            photoPaths = CapsulePhotos.photoPathsFrom(get("photoPaths"), getString("ownerUid") ?: "", id),
             createdAtMillis = getTimestamp("createdAt")?.toDate()?.time
         )
     }
 
     companion object {
-        /** Photos already uploaded before the one at [failedIndex] failed. */
-        fun rollbackTargets(uploaded: List<String>, failedIndex: Int): List<String> = uploaded.take(failedIndex)
+        const val RETRY_LIMIT_MILLIS = 30_000L
+
+        /** Photos to clean up after the upload at [failedIndex] failed, including that one (its reply may have been lost). */
+        fun rollbackTargets(uploaded: List<String>, failedIndex: Int): List<String> = uploaded.take(failedIndex + 1)
     }
 }

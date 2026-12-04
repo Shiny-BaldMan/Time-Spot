@@ -29,10 +29,18 @@ class CapsulePhotosTest {
     @Test fun acceptPicked_full() =
         assertEquals(emptyList<String>() to true, CapsulePhotos.acceptPicked(5, listOf("a")))
 
+    private val p0 = "capsules/u1/c1/0.jpg"
+    private val p1 = "capsules/u1/c1/1.jpg"
+
     @Test fun photoPathsFrom_handlesLegacyAndJunk() {
-        assertEquals(emptyList<String>(), CapsulePhotos.photoPathsFrom(null))
-        assertEquals(emptyList<String>(), CapsulePhotos.photoPathsFrom("x"))
-        assertEquals(listOf("a", "b"), CapsulePhotos.photoPathsFrom(listOf("a", 3, null, "b")))
-        assertEquals(5, CapsulePhotos.photoPathsFrom(List(7) { "p$it" }).size)
+        assertEquals(emptyList<String>(), CapsulePhotos.photoPathsFrom(null, "u1", "c1"))
+        assertEquals(emptyList<String>(), CapsulePhotos.photoPathsFrom("x", "u1", "c1"))
+        assertEquals(listOf(p0, p1), CapsulePhotos.photoPathsFrom(listOf(p0, 3, null, p1), "u1", "c1"))
+        assertEquals(5, CapsulePhotos.photoPathsFrom(List(7) { "capsules/u1/c1/${it % 5}.jpg" }, "u1", "c1").size)
+    }
+
+    @Test fun photoPathsFrom_dropsEmptyAndForeignPaths() {
+        // A tampered capsule must not crash the reader (storage child("") throws) or point elsewhere.
+        assertEquals(listOf(p0), CapsulePhotos.photoPathsFrom(listOf("", "x", "capsules/u2/c1/0.jpg", "capsules/u1/c9/1.jpg", "capsules/u1/c1/5.jpg", p0), "u1", "c1"))
     }
 }

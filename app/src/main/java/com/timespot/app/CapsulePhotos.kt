@@ -44,9 +44,15 @@ object CapsulePhotos {
         return picked.take(room) to (picked.size > room)
     }
 
-    /** Reads `photoPaths` defensively: older capsules have none, and stray values are ignored. */
-    fun photoPathsFrom(raw: Any?): List<String> =
-        (raw as? List<*>)?.filterIsInstance<String>()?.take(MAX_PHOTOS) ?: emptyList()
+    /**
+     * Reads `photoPaths` defensively: older capsules have none, and anything that is not one of
+     * this capsule's own photo paths (empty, foreign, out of range) is dropped.
+     */
+    fun photoPathsFrom(raw: Any?, ownerUid: String, capsuleId: String): List<String> {
+        val allowed = (0 until MAX_PHOTOS).map { storagePath(ownerUid, capsuleId, it) }.toSet()
+        return (raw as? List<*>)?.filterIsInstance<String>()?.filter { it in allowed }?.distinct()?.take(MAX_PHOTOS)
+            ?: emptyList()
+    }
 
     /** Decodes [uri], applies EXIF rotation, shrinks to [MAX_EDGE] and encodes as JPEG. */
     fun compress(context: Context, uri: Uri): ByteArray {
