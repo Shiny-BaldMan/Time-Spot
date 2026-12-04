@@ -11,9 +11,12 @@ service firebase.storage {
       function capsulePath() { return /databases/(default)/documents/capsules/$(capsuleId); }
       function capsuleExists() { return firestore.exists(capsulePath()); }
       function capsule() { return firestore.get(capsulePath()).data; }
+      // Friendship ids are the two uids sorted and joined (SocialRepository.pairId), so exactly one
+      // lookup is needed. Storage rules allow very few Firestore lookups per request; checking both
+      // orders plus the capsule went over the limit and denied friends' reads.
       function areFriends(uidA, uidB) {
-        return firestore.exists(/databases/(default)/documents/friendships/$(uidA + '__' + uidB))
-          || firestore.exists(/databases/(default)/documents/friendships/$(uidB + '__' + uidA));
+        return (uidA < uidB && firestore.exists(/databases/(default)/documents/friendships/$(uidA + '__' + uidB)))
+          || (uidB < uidA && firestore.exists(/databases/(default)/documents/friendships/$(uidB + '__' + uidA)));
       }
       function friendCanRead() {
         return signedIn()
