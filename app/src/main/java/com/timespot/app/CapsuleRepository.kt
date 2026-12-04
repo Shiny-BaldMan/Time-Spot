@@ -8,6 +8,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
 import java.util.Date
 
 data class SharedCapsule(
@@ -20,13 +22,16 @@ data class SharedCapsule(
     val opensAtMillis: Long,
     val sharedWith: List<String>,
     val lat: Double,
-    val lng: Double
+    val lng: Double,
+    val photoPaths: List<String> = emptyList(),
+    val createdAtMillis: Long? = null
 )
 
 /** Firestore-backed capsules. Shared reads are limited to owner-added friends and unlocked capsules. */
 class CapsuleRepository {
     private val auth = FirebaseAuth.getInstance()
     private val db = FirebaseFirestore.getInstance()
+    private val storage by lazy { FirebaseStorage.getInstance() }
 
     fun create(
         title: String,
@@ -35,15 +40,65 @@ class CapsuleRepository {
         opensAtMillis: Long,
         sharedWith: List<String>,
         lat: Double,
-        lng: Double
-
+        lng: Double,
+        photos: List<ByteArray> = emptyList(),
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): Task<Void> {
         val user = auth.currentUser ?: return Tasks.forException(IllegalStateException("로그인이 필요해요."))
         if (sharedWith.distinct().size > 8) return Tasks.forException(IllegalArgumentException("캡슐 하나는 최대 8명과 공유할 수 있어요."))
+        if (photos.size > CapsulePhotos.MAX_PHOTOS) return Tasks.forException(IllegalArgumentException("사진은 최대 ${CapsulePhotos.MAX_PHOTOS}장까지 넣을 수 있어요."))
         val capsuleRef = db.collection("capsules").document()
-        val data = mapOf(
-            "ownerUid" to user.uid,
-            "ownerNickname" to (user.email?.substringBefore('@') ?: "사용자"),
+        val photoPaths = photos.indices.map { CapsulePhotos.storagePath(user.uid, capsuleRef.id, it) }
+        // Photos go up first: the capsule document cannot be updated later, so its photoPaths must be final.
+        return uploadFrom(0, photoPaths, photos, onProgress).continueWithTask { uploaded ->
+            if (!uploaded.isSuccessful) {
+                return@continueWithTask Tasks.forException<Void>(uploaded.exception ?: IllegalStateException("사진을 올리지 못했어요."))
+            }
+            writeCapsule(user.uid, user.email, capsuleRef.id, title, place, content, opensAtMillis, sharedWith, lat, lng, photoPaths)
+                .continueWithTask { written ->
+                    if (written.isSuccessful) return@continueWithTask written
+                    deletePhotos(photoPaths)
+                    Tasks.forException<Void>(written.exception ?: IllegalStateException("캡슐을 저장하지 못했어요."))
+                }
+        }
+    }
+
+    /** Uploads photos one by one; on a failure, removes the ones already uploaded and fails. */
+    private fun uploadFrom(index: Int, paths: List<String>, photos: List<ByteArray>, onProgress: (Int, Int) -> Unit): Task<Void> {
+        if (index >= paths.size) return Tasks.forResult(null)
+        onProgress(index + 1, paths.size)
+        val metadata = StorageMetadata.Builder().setContentType("image/jpeg").build()
+        return storage.reference.child(paths[index]).putBytes(photos[index], metadata).continueWithTask { put ->
+            if (put.isSuccessful) return@continueWithTask uploadFrom(index + 1, paths, photos, onProgress)
+            deletePhotos(rollbackTargets(paths, index))
+            Tasks.forException<Void>(put.exception ?: IllegalStateException("사진을 올리지 못했어요."))
+        }
+    }
+
+    /** Best effort: a missing file is not an error worth surfacing. */
+    private fun deletePhotos(paths: List<String>) {
+        paths.forEach { storage.reference.child(it).delete() }
+    }
+
+    fun loadPhoto(path: String): Task<ByteArray> = storage.reference.child(path).getBytes(CapsulePhotos.MAX_BYTES)
+
+    private fun writeCapsule(
+        uid: String,
+        email: String?,
+        capsuleId: String,
+        title: String,
+        place: String,
+        content: String,
+        opensAtMillis: Long,
+        sharedWith: List<String>,
+        lat: Double,
+        lng: Double,
+        photoPaths: List<String>
+    ): Task<Void> {
+        val capsuleRef = db.collection("capsules").document(capsuleId)
+        val data = mutableMapOf<String, Any>(
+            "ownerUid" to uid,
+            "ownerNickname" to (email?.substringBefore('@') ?: "사용자"),
             "title" to title,
             "place" to place,
             "content" to content,
@@ -53,13 +108,14 @@ class CapsuleRepository {
             "lng" to lng,
             "createdAt" to FieldValue.serverTimestamp()
         )
+        if (photoPaths.isNotEmpty()) data["photoPaths"] = photoPaths
         val batch = db.batch().set(capsuleRef, data)
         sharedWith.distinct().forEach { friendUid ->
             val shareRef = db.collection("users").document(friendUid)
                 .collection("sharedCapsules").document(capsuleRef.id)
             batch.set(shareRef, mapOf(
                 "capsuleId" to capsuleRef.id,
-                "ownerUid" to user.uid,
+                "ownerUid" to uid,
                 "opensAt" to Timestamp(Date(opensAtMillis)),
                 "createdAt" to FieldValue.serverTimestamp()
             ))
@@ -138,6 +194,7 @@ class CapsuleRepository {
                     .collection("sharedCapsules").document(capsule.id).delete()
                     .continueWith { null }
             }
+            deletePhotos(capsule.photoPaths)
             Tasks.whenAll(refs)
         }
     }
@@ -154,7 +211,14 @@ class CapsuleRepository {
             opensAtMillis = opensAt.toDate().time,
             sharedWith = get("sharedWith") as? List<String> ?: emptyList(),
             lat = getDouble("lat") ?: 37.5,
-            lng = getDouble("lng") ?: 126.9
+            lng = getDouble("lng") ?: 126.9,
+            photoPaths = CapsulePhotos.photoPathsFrom(get("photoPaths")),
+            createdAtMillis = getTimestamp("createdAt")?.toDate()?.time
         )
+    }
+
+    companion object {
+        /** Photos already uploaded before the one at [failedIndex] failed. */
+        fun rollbackTargets(uploaded: List<String>, failedIndex: Int): List<String> = uploaded.take(failedIndex)
     }
 }
