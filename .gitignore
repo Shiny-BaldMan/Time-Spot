@@ -21,3 +21,7 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+
+# Debug captures
+*.logcat
+TroubleShooting/

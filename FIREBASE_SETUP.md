@@ -17,6 +17,7 @@ firebase deploy --only firestore:rules,firestore:indexes --project timespot-d05d
 - `users/{uid}`는 공개 PID(`pid`, Firebase Auth UID), 닉네임, 생성 시각만 보관합니다. 다른 사용자의 프로필은 PID를 알고 있을 때만 읽을 수 있고 전체 사용자 목록은 조회할 수 없습니다.
 - `friendLookup/{nickname}`은 닉네임을 UID로 찾는 정확 일치 검색 인덱스입니다. 전체 목록은 조회할 수 없습니다. 닉네임 검색을 제공하려면 이처럼 별도의 검색 인덱스가 필요합니다.
 - `friendRequests/{fromUid}__{toUid}`는 보낸 사람, 받은 사람, 상태를 보관합니다. 받은 사람이 수락하면 `friendships/{uidPair}`가 생성되고 양쪽 친구 목록에 나타납니다.
+- 거절된 요청은 보낸 사람이 7일 동안 삭제할 수 없어서 그 기간에는 다시 요청할 수 없습니다. 받은 사람은 언제든 정리할 수 있습니다. 기간을 바꾸려면 `firestore.rules`와 `SocialRepository.REJECT_COOLDOWN_MILLIS`를 함께 수정하세요.
 - `users/{uid}/sharedCapsules/{capsuleId}`는 공유받은 캡슐의 참조만 보관합니다. 실제 캡슐 내용은 별도 읽기 규칙으로 다시 확인합니다.
 - `capsules/{capsuleId}`는 소유자, 내용, 열람 시각, 공유 대상 PID 목록을 보관합니다. 소유자는 언제든지 볼 수 있고, 공유 대상 친구는 친구 관계가 유지되고 `opensAt`이 지난 뒤에만 읽을 수 있습니다.
 - 캡슐 하나는 최대 8명과 공유할 수 있습니다.

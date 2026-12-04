@@ -1,4 +1,4 @@
-package com.example.timecaptule
+package com.timespot.app
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -6,13 +6,10 @@ import android.content.Intent
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
 import android.net.Uri
 import android.provider.Settings
 import android.os.Bundle
 import android.os.CountDownTimer
-import android.os.Looper
 import android.graphics.Color
 import android.view.View
 import android.view.Gravity
@@ -21,7 +18,6 @@ import android.graphics.drawable.GradientDrawable
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.content.res.ColorStateList
-import android.webkit.GeolocationPermissions
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.textfield.TextInputLayout
@@ -40,7 +36,11 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-/** Firebase accounts with a local capsule preview. */
+/**
+ * Single-activity UI built in code. Screens: splash, auth, map, capsules (list/compose/detail), friends, settings.
+ * Data access lives in AuthRepository, SocialRepository and CapsuleRepository; location in LocationTracker;
+ * map HTML in MapHtml; capsule list cards in CapsuleCards.kt.
+ */
 class MainActivity : AppCompatActivity() {
     private val accounts by lazy { AuthRepository() }
     private val social by lazy { SocialRepository() }
@@ -50,22 +50,10 @@ class MainActivity : AppCompatActivity() {
     private var pageScroll: ScrollView? = null
     private var mapWebView: WebView? = null
     private var locationStatus: TextView? = null
-    private var currentLocation: Location? = null
     private var lastRenderedLocation: Location? = null
     private var lastMapLoadAt = 0L
-    private var locationUpdatesActive = false
-    private var oneShotListener: LocationListener? = null
     private var selectedTab = R.id.nav_map
-    private val locationManager by lazy { getSystemService(LOCATION_SERVICE) as LocationManager }
-    private val locationListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            currentLocation = location
-            renderCurrentLocation(location)
-        }
-        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-        override fun onProviderEnabled(provider: String) = Unit
-        override fun onProviderDisabled(provider: String) = Unit
-    }
+    private val locationTracker by lazy { LocationTracker(this) { renderCurrentLocation(it) } }
     private var timer: CountDownTimer? = null
     private var screen = "home"
     private val dates = SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.KOREA)
@@ -298,189 +286,36 @@ class MainActivity : AppCompatActivity() {
         page("map", "지도", "현재 위치를 중심으로 주변을 확인하세요.")
         locationStatus = label("현재 위치를 확인하고 있어요…", 14)
         button("현재 위치로 이동") { requestCurrentLocation() }
-
-        android.util.Log.d("MapDebug", "1. home() 함수 진입 및 WebView 생성 시작")
+        if (!MapHtml.hasApiKey()) {
+            locationStatus?.text = "지도 API 키가 설정되지 않았어요. local.properties에 MAPS_API_KEY를 추가해 주세요."
+            return
+        }
 
         val map = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.userAgentString = "${settings.userAgentString} TimeSpot/1.0"
-
-            // 의심 지점 A: 지오로케이션 권한 요청 프롬프트 호출 여부 확인
-            webChromeClient = object : android.webkit.WebChromeClient() {
-                override fun onGeolocationPermissionsShowPrompt(
-                    origin: String?,
-                    callback: android.webkit.GeolocationPermissions.Callback?
-                ) {
-                    android.util.Log.d("MapDebug", "2. WebChromeClient: 지오로케이션 권한 요청 승인 처리 (origin: $origin)")
-                    callback?.invoke(origin, true, false)
-                }
-                override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
-                    android.util.Log.d("MapJS", "${consoleMessage?.message()} -- Line ${consoleMessage?.lineNumber()} of ${consoleMessage?.sourceId()}")
-                    return true
-                }
-            }
-
-
-
             webViewClient = object : WebViewClient() {
-                override fun onPageStarted(
-                    view: WebView?,
-                    url: String?,
-                    favicon: android.graphics.Bitmap?
-                ) {
-                    android.util.Log.d("MapDebug", "3. WebView 로드 시작: url = $url")
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     locationStatus?.text = "지도를 불러오는 중…"
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    android.util.Log.d("MapDebug", "4. WebView 로드 완료 (onPageFinished 호출됨)")
                     locationStatus?.text = "현재 위치 주변 지도"
-
-                    if (accounts.currentUser == null) {
-
-                        val items = capsules()
-                        val escapedJson = items.toString().replace("'", "\\'")
-                        view?.evaluateJavascript("setCapsuleMarkers('$escapedJson')", null)
-                    } else {
-                    capsuleStore.listVisible().addOnCompleteListener { task ->
-                        if (task.isSuccessful && !isFinishing && !isDestroyed) {
-                            val list = task.result
-                            val jsonArray = JSONArray()
-                            list.forEach { cap ->
-                                val obj = JSONObject().apply {
-                                    put(
-                                        "title",
-                                        if (cap.ownerUid == accounts.currentUser?.uid) cap.title else "${cap.ownerNickname}님의 캡슐 · ${cap.title}"
-                                    )
-                                    put("place", cap.place)
-                                    put("content", cap.content)
-                                    put("opensAt", cap.opensAtMillis)
-                                    // SharedCapsule 모델에 lat, lng 필드가 있다고 가정 (없다면 추가 필요)
-                                    put("lat", cap.lat)
-                                    put("lng", cap.lng)
-                                }
-                                jsonArray.put(obj)
-                            }
-                            val escapedJson = jsonArray.toString().replace("'", "\\'")
-                            view?.evaluateJavascript("setCapsuleMarkers('$escapedJson')", null)
-                        }
-                    }
+                    loadCapsuleMarkers(view)
                 }
-            }
-
 
                 override fun onReceivedError(
                     view: WebView?,
                     request: android.webkit.WebResourceRequest?,
                     error: android.webkit.WebResourceError?
                 ) {
-                    // 의심 지점 B: 메인 프레임 로드 실패 시 에러 내용 확인
-                    android.util.Log.e("MapDebug", "X. WebView 에러 발생: ${error?.description}, code: ${error?.errorCode}")
                     if (request?.isForMainFrame == true) locationStatus?.text = "지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요."
                 }
             }
             setBackgroundColor(Color.WHITE)
-
-            val htmlContent = """
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <style>
-                    html, body, #map { height: 100%; margin: 0; padding: 0; }
-                </style>
-                <script>
-                    let map;
-                    let marker;
-                    let isMapReady = false;
-                    let pendingLocation = null;
-                    let capsuleMarkers = [];
-                    let infoWindow;
-
-                    function initMap() {
-                        const defaultLocation = { lat: 37.5665, lng: 126.9780 };
-                        map = new google.maps.Map(document.getElementById("map"), {
-                            zoom: 15,
-                            center: defaultLocation,
-                        });
-                        marker = new google.maps.Marker({
-                            position: defaultLocation,
-                            map: map,
-                            title: "현재 위치",
-                        });
-                        
-                        infoWindow = new google.maps.InfoWindow();
-                        isMapReady = true;
-                        
-                        if (pendingLocation) {
-                            updateMapLocation(pendingLocation.lat, pendingLocation.lng);
-                            pendingLocation = null;
-                        }
-                    }
-
-                    function updateMapLocation(lat, lng) {
-                        if (!isMapReady || !map) {
-                            pendingLocation = { lat: lat, lng: lng };
-                            return;
-                        }
-                        const newLatLng = { lat: lat, lng: lng };
-                        map.setCenter(newLatLng);
-                        if (marker) {
-                            marker.setPosition(newLatLng);
-                        }
-                    }
-
-                    // 저장된 캡슐 목록을 받아 지도 위에 마커를 찍고 클릭 이벤트 부여
-                    function setCapsuleMarkers(jsonString) {
-                        if (!isMapReady || !map) return;
-                        
-                        // 기존 마커 초기화
-                        capsuleMarkers.forEach(m => m.setMap(null));
-                        capsuleMarkers = [];
-
-                        try {
-                            const capsules = JSON.parse(jsonString);
-                            capsules.forEach(cap => {
-                                if (cap.lat && cap.lng) {
-                                  const capMarker = new google.maps.Marker({
-                                        position: { lat: cap.lat, lng: cap.lng },
-                                        map: map,
-                                        title: cap.title
-                                    });
-
-                                    // 마커 클릭 시 이름과 장소를 담은 인포윈도우 표시
-                                    capMarker.addListener("click", () => {
-                                        const content = `
-                                            <div style="padding:6px; color:#000; font-family:sans-serif;">
-                                                <strong style="font-size:14px;">${'$'}{cap.title}</strong><br>
-                                                <span style="font-size:12px; color:#555;">📍 ${'$'}{cap.place}</span>
-                                            </div>
-                                        `;
-                                        infoWindow.setContent(content);
-                                        infoWindow.open(map, capMarker);
-                                    });
-
-                                    capsuleMarkers.push(capMarker);
-                                }
-                            });
-                        } catch (e) {
-                            console.error("Error parsing capsule markers", e);
-                        }
-                    }
-                </script>
-                <script async defer src="https://maps.googleapis.com/maps/api/js?key=AIzaSyC3a4FBTAdKaR9BMSVUd-UmpFBcNrrdUWg&callback=initMap"></script>
-            </head>
-            <body>
-                <div id="map"></div>
-            </body>
-            </html>
-            """.trimIndent()
-
-            android.util.Log.d("MapDebug", "5. loadDataWithBaseURL 호출 직전")
-            loadDataWithBaseURL("https://localhost", htmlContent, "text/html", "UTF-8", null)
+            loadDataWithBaseURL(MapHtml.BASE_URL, MapHtml.mainMap(), "text/html", "UTF-8", null)
         }
 
         mapWebView = map
@@ -489,93 +324,40 @@ class MainActivity : AppCompatActivity() {
         requestCurrentLocation()
     }
 
-    //디버깅용 출력문이 제거된 home함수
-//    private fun home() {
-//        selectedTab = R.id.nav_map
-//        lastRenderedLocation = null
-//        lastMapLoadAt = 0L
-//        page("map", "지도", "현재 위치를 중심으로 주변을 확인하세요.")
-//        locationStatus = label("현재 위치를 확인하고 있어요…", 14)
-//        button("현재 위치로 이동") { requestCurrentLocation() }
-//        val map = WebView(this).apply {
-//            settings.javaScriptEnabled = true
-//            settings.domStorageEnabled = true
-//
-//            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-//            settings.userAgentString = "${settings.userAgentString} TimeSpot/1.0"
-//
-//            webChromeClient = object : android.webkit.WebChromeClient() {
-//                override fun onGeolocationPermissionsShowPrompt(
-//                    origin: String?,
-//                    callback: GeolocationPermissions.Callback?
-//                ) {
-//                    callback?.invoke(origin, true,false)
-//                }
-//            }
-//
-//            webViewClient = object : WebViewClient() {
-//                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-//                    locationStatus?.text = "지도를 불러오는 중…"
-//                }
-//                override fun onPageFinished(view: WebView?, url: String?) {
-//                    locationStatus?.text = "현재 위치 주변 지도"
-//                }
-//                override fun onReceivedError(
-//                    view: WebView?,
-//                    request: android.webkit.WebResourceRequest?,
-//                    error: android.webkit.WebResourceError?
-//                ) {
-//                    if (request?.isForMainFrame == true) locationStatus?.text = "지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요."
-//                }
-//            }
-//            setBackgroundColor(Color.WHITE)
-//
-//            val htmlContent = """
-//                <!DOCTYPE html>
-//                <html>
-//                <head>
-//                    <meta name = "viewport" content = "width = device-width, initial-scale = 1.0">
-//                    <style>
-//                        html, body, #map { height: 100%; margin: 0; padding: 0; }
-//                    </style>
-//                </head>
-//                <body>
-//                    <div id = "map"></div>
-//                    <script>
-//                        function initMap() {
-//                            const currentLocation = { lat: 30, lng: 120 }; //위치데이터 연동시 값이 갱신될거라고 생각하고 임시 좌표값 넣어두기
-//                            const map = new google.maps.Map(document.getElementById("map"), {
-//                                zoom: 15,
-//                                center: currentLocation,
-//                            });
-//                            new google.maps.Marker({
-//                                position: currentLocation,
-//                                map: map,
-//                                title: "현재 위치",
-//                            });
-//                        function updateMapLocation(lat, lng) {
-//                            if (!map) return;
-//                            const newLatLng  = { lat: lat, lng: lng };
-//                            map.setCenter(newLatLng);
-//                            marker.setPosition(newLatLng);
-//                        }
-//
-//                        window.onload = initMap;
-//
-//                    </script>
-//                    <script async defer src = "https://maps.googleapis.com/maps/api/js?key=AIzaSyC3a4FBTAdKaR9BMSVUd-UmpFBcNrrdUWg&callback=initMap"></script>
-//                </body>
-//                </html>
-//
-//            """.trimIndent()
-//
-//            loadDataWithBaseURL("https://localhost", htmlContent, "text/html", "UTF-8", null)
-//        }
-//        mapWebView = map
-//        body.addView(map, LinearLayout.LayoutParams(-1, 0, 1f))
-//        label("© Google", 12)
-//        requestCurrentLocation()
-//    }
+    /** Sends capsule markers (title, place, position only; never the content) to the map page. */
+    private fun loadCapsuleMarkers(view: WebView?) {
+        fun send(items: JSONArray) {
+            if (isFinishing || isDestroyed || screen != "map" || view !== mapWebView) return
+            view?.evaluateJavascript(MapHtml.setMarkersScript(items), null)
+        }
+        if (accounts.currentUser == null) {
+            val local = capsules()
+            val markers = JSONArray()
+            for (i in 0 until local.length()) {
+                val item = local.getJSONObject(i)
+                markers.put(JSONObject()
+                    .put("title", item.optString("title"))
+                    .put("place", item.optString("place"))
+                    .put("lat", item.optDouble("lat", 0.0))
+                    .put("lng", item.optDouble("lng", 0.0)))
+            }
+            send(markers)
+            return
+        }
+        val myUid = accounts.currentUser?.uid
+        capsuleStore.listVisible().addOnCompleteListener { task ->
+            if (!task.isSuccessful) return@addOnCompleteListener
+            val markers = JSONArray()
+            task.result.forEach { cap ->
+                markers.put(JSONObject()
+                    .put("title", if (cap.ownerUid == myUid) cap.title else "${cap.ownerNickname}님의 캡슐 · ${cap.title}")
+                    .put("place", cap.place)
+                    .put("lat", cap.lat)
+                    .put("lng", cap.lng))
+            }
+            send(markers)
+        }
+    }
 
     private fun showSelectedTab() {
         when (selectedTab) {
@@ -595,176 +377,12 @@ class MainActivity : AppCompatActivity() {
         if (accounts.currentUser == null) {
             renderLocalCapsules(listBox)
         } else {
-            capsuleListState(listBox, "캡슐을 불러오는 중…", loading = true)
+            renderCapsuleListState(listBox, "캡슐을 불러오는 중…", loading = true)
             capsuleStore.listVisible().addOnCompleteListener { task ->
                 if (isFinishing || isDestroyed || screen != "capsules") return@addOnCompleteListener
                 if (task.isSuccessful) renderCloudCapsules(listBox, task.result)
-                else capsuleListState(listBox, accounts.errorMessage(task.exception))
+                else renderCapsuleListState(listBox, accounts.errorMessage(task.exception))
             }
-        }
-    }
-
-    /** Loading / empty / error placeholder for the capsule list. */
-    private fun capsuleListState(container: LinearLayout, message: String, loading: Boolean = false) {
-        container.removeAllViews()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(48), dp(16), dp(48))
-        }
-        if (loading) {
-            box.addView(ProgressBar(this).apply {
-                indeterminateTintList = ColorStateList.valueOf(getColor(R.color.spot_accent))
-            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { bottomMargin = dp(14) })
-        } else {
-            box.addView(ImageView(this).apply {
-                setImageResource(R.drawable.ic_capsule)
-                alpha = 0.45f
-                contentDescription = null
-            }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(14) })
-        }
-        box.addView(TextView(this).apply {
-            text = message
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(getColor(R.color.spot_muted))
-        })
-        container.addView(box, LinearLayout.LayoutParams(-1, -2))
-    }
-
-    /** One capsule as shown in the list, whatever its source. */
-    private class CapsuleCard(
-        val title: String,
-        val owner: String?,
-        val place: String,
-        val opensAt: Long,
-        val open: () -> Unit,
-        val delete: (() -> Unit)?
-    )
-
-    private fun renderCapsuleCards(container: LinearLayout, cards: List<CapsuleCard>) {
-        container.removeAllViews()
-        if (cards.isEmpty()) {
-            capsuleListState(container, "캡슐이 없습니다.\n첫 번째 기억을 묻어 보세요.")
-            return
-        }
-        val now = System.currentTimeMillis()
-        val (opened, locked) = cards.partition { it.opensAt <= now }
-        fun section(title: String, items: List<CapsuleCard>) {
-            if (items.isEmpty()) return
-            container.addView(TextView(this).apply {
-                text = "$title  ${items.size}"
-                textSize = 14f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setTextColor(getColor(R.color.spot_muted))
-                setPadding(dp(2), dp(14), 0, dp(8))
-            })
-            items.forEach { container.addView(capsuleCardView(it, now), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }) }
-        }
-        section("열람 가능", opened.sortedByDescending { it.opensAt })
-        section("기다리는 중", locked.sortedBy { it.opensAt })
-    }
-
-    private fun capsuleCardView(card: CapsuleCard, now: Long): View {
-        val isOpen = card.opensAt <= now
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(10), dp(14))
-            background = GradientDrawable().apply {
-                setColor(getColor(R.color.spot_surface))
-                setStroke(dp(1), getColor(if (isOpen) R.color.spot_accent else R.color.spot_border))
-                cornerRadius = dp(16).toFloat()
-            }
-            isClickable = true
-            isFocusable = true
-            foreground = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground)).run {
-                getDrawable(0).also { recycle() }
-            }
-            setOnClickListener { card.open() }
-        }
-
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        top.addView(TextView(this).apply {
-            text = if (isOpen) "열람 가능" else "잠김"
-            textSize = 12f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(getColor(if (isOpen) R.color.spot_accent else R.color.spot_muted))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = GradientDrawable().apply {
-                setColor(getColor(if (isOpen) R.color.spot_open_soft else R.color.spot_nav_indicator))
-                cornerRadius = dp(99).toFloat()
-            }
-        })
-        top.addView(TextView(this).apply {
-            text = if (isOpen) "" else remainingText(card.opensAt - now)
-            textSize = 13f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(getColor(R.color.spot_ink))
-            setPadding(dp(10), 0, 0, 0)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        card.delete?.let { delete ->
-            top.addView(ImageButton(this).apply {
-                setImageResource(R.drawable.ic_friend_delete)
-                imageTintList = ColorStateList.valueOf(getColor(R.color.spot_muted))
-                contentDescription = "캡슐 삭제"
-                background = null
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener { delete() }
-            }, LinearLayout.LayoutParams(dp(40), dp(40)))
-        } ?: top.addView(View(this), LinearLayout.LayoutParams(0, dp(40)))
-        root.addView(top, LinearLayout.LayoutParams(-1, -2))
-
-        root.addView(TextView(this).apply {
-            text = card.title
-            textSize = 18f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(getColor(R.color.spot_ink))
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(0, dp(6), dp(6), 0)
-        })
-        card.owner?.let {
-            root.addView(TextView(this).apply {
-                text = "${it}님이 공유한 캡슐"
-                textSize = 13f
-                setTextColor(getColor(R.color.spot_accent))
-                setPadding(0, dp(2), 0, 0)
-            })
-        }
-        root.addView(View(this).apply { setBackgroundColor(getColor(R.color.spot_border)) },
-            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(12); bottomMargin = dp(10); marginEnd = dp(6) })
-        fun meta(name: String, value: String) = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(TextView(this@MainActivity).apply {
-                text = name
-                textSize = 13f
-                setTextColor(getColor(R.color.spot_muted))
-            }, LinearLayout.LayoutParams(dp(56), -2))
-            addView(TextView(this@MainActivity).apply {
-                text = value
-                textSize = 14f
-                setTextColor(getColor(R.color.spot_ink))
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            setPadding(0, dp(2), dp(6), dp(2))
-        }
-        root.addView(meta("장소", card.place.ifBlank { "-" }))
-        root.addView(meta("열람일", dates.format(card.opensAt)))
-        return root
-    }
-
-    private fun remainingText(millis: Long): String {
-        val minutes = (millis + 59_999) / 60_000
-        val hours = minutes / 60
-        val days = hours / 24
-        return when {
-            days >= 1 -> "D-$days"
-            hours >= 1 -> "${hours}시간 ${minutes % 60}분 남음"
-            else -> "${minutes}분 남음"
         }
     }
 
@@ -777,133 +395,53 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun requestLocationPermission() {
+        requestPermissions(
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            LOCATION_PERMISSION_REQUEST
+        )
+    }
+
     private fun requestCurrentLocation() {
-        val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fine && !coarse) {
+        if (!locationTracker.hasAnyPermission()) {
             locationStatus?.text = "현재 위치를 지도에 표시하려면 위치 권한이 필요해요."
-            requestPermissions(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                LOCATION_PERMISSION_REQUEST
-            )
+            requestLocationPermission()
             return
         }
-        startLocationUpdates(fine)
+        startLocationUpdates()
     }
 
-    private fun startLocationUpdates(fine: Boolean = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+    private fun startLocationUpdates() {
         if (screen != "map" || mapWebView == null) return
-        val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fine && !coarse) return
-        stopLocationUpdates()
-        val providers = mutableListOf<String>()
-        if (runCatching { locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
-            providers.add(LocationManager.NETWORK_PROVIDER)
-        }
-        if (fine && runCatching { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
-            providers.add(LocationManager.GPS_PROVIDER)
-        }
-        if (providers.isEmpty()) {
-            locationStatus?.text = "위치 서비스를 켜면 현재 위치를 표시할 수 있어요."
-            return
-        }
-        val lastKnown = providers.mapNotNull { provider ->
-            runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
-        }.maxByOrNull { it.time }
-        lastKnown?.let {
-            currentLocation = it
-            renderCurrentLocation(it, force = true)
-        }
-        try {
-            providers.forEach { provider ->
-                locationManager.requestLocationUpdates(provider, 12_000L, 25f, locationListener, Looper.getMainLooper())
-            }
-            locationUpdatesActive = true
-        } catch (_: SecurityException) {
-            locationStatus?.text = "위치 권한을 확인할 수 없어요. 다시 허용해 주세요."
+        when (locationTracker.start()) {
+            LocationTracker.StartResult.STARTED, LocationTracker.StartResult.NO_PERMISSION -> Unit
+            LocationTracker.StartResult.PROVIDERS_OFF ->
+                locationStatus?.text = "위치 서비스를 켜면 현재 위치를 표시할 수 있어요."
+            LocationTracker.StartResult.SECURITY_ERROR ->
+                locationStatus?.text = "위치 권한을 확인할 수 없어요. 다시 허용해 주세요."
         }
     }
 
-    private fun renderCurrentLocation(location: Location, force: Boolean = false) {
+    private fun renderCurrentLocation(location: Location) {
+        if (screen != "map") return
         locationStatus?.text = "현재 위치를 지도에 표시했어요."
         val map = mapWebView ?: return
         val previous = lastRenderedLocation
-        if (!force && previous != null && previous.distanceTo(location) < 75f && System.currentTimeMillis() - lastMapLoadAt < 30_000L) return
+        if (previous != null && previous.distanceTo(location) < 75f && System.currentTimeMillis() - lastMapLoadAt < 30_000L) return
         val lat = location.latitude.coerceIn(-85.0, 85.0)
-        val lon = location.longitude.coerceIn(-180.0, 180.0)
-//        val latDelta = 0.006
-//        val lonDelta = (0.008 / kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.15)).coerceAtMost(0.08)
-//        val bbox = Uri.encode("${lon - lonDelta},${lat - latDelta},${lon + lonDelta},${lat + latDelta}")
-//        val marker = Uri.encode("$lat,$lon")
-//        map.loadUrl("https://maps.googleapis.com/maps/api/js?key=AIzaSyAOi5_rhtM-coFCSXEhYoN_v4Lo8upYzSI&callback=initMap?bbox=$bbox&layer=mapnik&marker=$marker")
-        map.evaluateJavascript("updateMapLocation($lat, $lon)", null)
+        val lng = location.longitude.coerceIn(-180.0, 180.0)
+        map.evaluateJavascript("updateMapLocation($lat, $lng)", null)
         lastRenderedLocation = Location(location)
         lastMapLoadAt = System.currentTimeMillis()
     }
 
-    /** Gets one fresh location fix (used when saving a capsule), falling back to the last known one. */
+    /** Gets one location fix for saving a capsule; asks for permission first if needed. */
     private fun fetchCurrentLocation(onResult: (Location?, String?) -> Unit) {
-        val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fine && !coarse) {
-            requestPermissions(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                LOCATION_PERMISSION_REQUEST
-            )
-            onResult(null, "캡슐 위치를 저장하려면 위치 권한이 필요해요. 허용한 뒤 다시 저장해 주세요.")
-            return
-        }
-        val providers = buildList {
-            if (fine && runCatching { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) add(LocationManager.GPS_PROVIDER)
-            if (runCatching { locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) add(LocationManager.NETWORK_PROVIDER)
-        }
-        if (providers.isEmpty()) {
-            onResult(null, "위치 서비스를 켜면 캡슐 위치를 저장할 수 있어요.")
-            return
-        }
-        val lastKnown = providers.mapNotNull { runCatching { locationManager.getLastKnownLocation(it) }.getOrNull() }
-            .maxByOrNull { it.time }
-        if (lastKnown != null && System.currentTimeMillis() - lastKnown.time < 60_000L) {
-            currentLocation = lastKnown
-            onResult(lastKnown, null)
-            return
-        }
-        oneShotListener?.let { runCatching { locationManager.removeUpdates(it) } }
-        val handler = android.os.Handler(Looper.getMainLooper())
-        var done = false
-        lateinit var listener: LocationListener
-        fun finish(fix: Location?) {
-            if (done) return
-            done = true
-            handler.removeCallbacksAndMessages(null)
-            runCatching { locationManager.removeUpdates(listener) }
-            if (oneShotListener === listener) oneShotListener = null
-            val result = fix ?: lastKnown ?: currentLocation
-            if (result != null) currentLocation = result
-            onResult(result, if (result == null) "현재 위치를 확인할 수 없어요. 잠시 후 다시 시도해 주세요." else null)
-        }
-        listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) = finish(location)
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-            override fun onProviderEnabled(provider: String) = Unit
-            override fun onProviderDisabled(provider: String) = Unit
-        }
-        oneShotListener = listener
-        try {
-            providers.forEach { locationManager.requestLocationUpdates(it, 0L, 0f, listener, Looper.getMainLooper()) }
-        } catch (_: SecurityException) {
-            finish(null)
-            return
-        }
-        handler.postDelayed({ finish(null) }, 10_000L)
+        if (!locationTracker.hasAnyPermission()) requestLocationPermission()
+        locationTracker.fetchOnce(onResult)
     }
 
-    private fun stopLocationUpdates() {
-        if (locationUpdatesActive) {
-            runCatching { locationManager.removeUpdates(locationListener)}
-            locationUpdatesActive = false
-        }
-    }
+    private fun stopLocationUpdates() = locationTracker.stop()
 
     private fun navigationTint(): ColorStateList = ColorStateList(
         arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
@@ -1052,21 +590,7 @@ class MainActivity : AppCompatActivity() {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 setBackgroundColor(Color.WHITE)
-                loadDataWithBaseURL("https://localhost", """
-                    <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <style>html,body,#map{height:100%;margin:0;padding:0}</style>
-                    <script>
-                    function initMap(){
-                      const point={lat:$lat,lng:$lng};
-                      const map=new google.maps.Map(document.getElementById('map'),{center:point,zoom:17,disableDefaultUI:true,zoomControl:true,gestureHandling:'greedy'});
-                      if ($accuracy > 0) {
-                        new google.maps.Circle({map:map,center:point,radius:$accuracy,fillColor:'#3F6557',fillOpacity:0.12,strokeColor:'#3F6557',strokeOpacity:0.35,strokeWeight:1});
-                      }
-                      new google.maps.Marker({position:point,map:map,title:'캡슐을 묻을 위치',animation:google.maps.Animation.DROP});
-                    }
-                    </script><script async defer src="https://maps.googleapis.com/maps/api/js?key=AIzaSyC3a4FBTAdKaR9BMSVUd-UmpFBcNrrdUWg&callback=initMap"></script>
-                    </head><body><div id="map"></div></body></html>
-                """.trimIndent(), "text/html", "UTF-8", null)
+                loadDataWithBaseURL(MapHtml.BASE_URL, MapHtml.preview(lat, lng, accuracy), "text/html", "UTF-8", null)
             }
             mapFrame.addView(mapPreview, FrameLayout.LayoutParams(-1, -1))
             container.addView(mapFrame, LinearLayout.LayoutParams(-1, dp(320)).apply { topMargin = dp(12) })
@@ -1417,7 +941,7 @@ class MainActivity : AppCompatActivity() {
                 } else null
             )
         }
-        renderCapsuleCards(container, cards)
+        renderCapsuleCards(container, cards, dates)
     }
 
     private fun renderCloudCapsules(container: LinearLayout, items: List<SharedCapsule>) {
@@ -1453,7 +977,7 @@ class MainActivity : AppCompatActivity() {
                 } else null
             )
         }
-        renderCapsuleCards(container, cards)
+        renderCapsuleCards(container, cards, dates)
     }
 
     private fun capsules() = JSONArray(prefs.getString("capsules", "[]") ?: "[]")
@@ -1487,13 +1011,10 @@ class MainActivity : AppCompatActivity() {
         filters = arrayOf(android.text.InputFilter.LengthFilter(limit))
         body.addView(this, LinearLayout.LayoutParams(-1, -2))
     }
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == LOCATION_PERMISSION_REQUEST) {
-            val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (fine || coarse) startLocationUpdates(fine)
+            if (locationTracker.hasAnyPermission()) startLocationUpdates()
             else locationStatus?.text = "위치 권한이 꺼져 있어요. 설정에서 허용하면 현재 위치를 볼 수 있어요."
         }
     }
@@ -1506,9 +1027,7 @@ class MainActivity : AppCompatActivity() {
         if (screen == "map" && mapWebView != null) startLocationUpdates()
     }
     override fun onDestroy() {
-        stopLocationUpdates()
-        oneShotListener?.let { runCatching { locationManager.removeUpdates(it) } }
-        oneShotListener = null
+        locationTracker.release()
         mapWebView?.apply { stopLoading(); destroy() }
         mapWebView = null
         timer?.cancel()

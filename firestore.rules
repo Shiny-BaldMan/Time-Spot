@@ -98,12 +98,22 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt'])
         && request.resource.data.status in ['accepted', 'rejected']
         && request.resource.data.respondedAt == request.time;
-      // Answered requests may be cleared by either side once they are no longer friends,
-      // so that a new request can be sent. Pending requests cannot be deleted.
+      // Answered requests may be cleared once the two users are no longer friends, so that a
+      // new request can be sent. Pending requests cannot be deleted.
+      // - accepted: either side may clear it (e.g. after a friend was removed).
+      // - rejected: the receiver may clear it any time; the sender only after a 7-day cooldown,
+      //   so a rejection cannot be bypassed by deleting it and asking again right away.
+      //   Keep the 7 days in sync with SocialRepository.REJECT_COOLDOWN_MILLIS.
       allow delete: if signedIn()
-        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)
-        && resource.data.status in ['accepted', 'rejected']
-        && !areFriends(resource.data.fromUid, resource.data.toUid);
+        && !areFriends(resource.data.fromUid, resource.data.toUid)
+        && (
+          (resource.data.status == 'accepted'
+            && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid))
+          || (resource.data.status == 'rejected'
+            && (resource.data.toUid == request.auth.uid
+              || (resource.data.fromUid == request.auth.uid
+                && request.time > resource.data.respondedAt + duration.value(7, 'd'))))
+        );
     }
 
     match /friendships/{friendshipId} {

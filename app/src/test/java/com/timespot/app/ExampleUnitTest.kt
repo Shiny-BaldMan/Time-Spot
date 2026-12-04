@@ -1,4 +1,4 @@
-package com.example.timecaptule
+package com.timespot.app
 
 import org.junit.Test
 

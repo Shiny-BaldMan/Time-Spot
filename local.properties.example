@@ -1,0 +1,3 @@
+# Copy the lines you need into local.properties (which is git-ignored). Never commit real keys.
+# Android Studio writes sdk.dir automatically.
+MAPS_API_KEY=your-google-maps-javascript-api-key

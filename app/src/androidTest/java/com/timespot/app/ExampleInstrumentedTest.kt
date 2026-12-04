@@ -1,4 +1,4 @@
-package com.example.timecaptule
+package com.timespot.app
 
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
