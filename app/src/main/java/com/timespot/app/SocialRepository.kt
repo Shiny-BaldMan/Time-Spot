@@ -1,4 +1,4 @@
-package com.example.timecaptule
+package com.timespot.app
 
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
@@ -55,6 +55,15 @@ class SocialRepository {
                 val incoming = incomingTask.result
                 if (outgoing.getString("status") == "pending") return@checks Tasks.forException(IllegalStateException("이미 보낸 요청이 있어요."))
                 if (incoming.getString("status") == "pending") return@checks Tasks.forException(IllegalStateException("상대가 먼저 보낸 요청이 있어요. 받은 요청에서 수락해 주세요."))
+                // A rejected request blocks the sender from asking again for a while (also enforced in firestore.rules).
+                val rejectedAt = outgoing.getTimestamp("respondedAt")?.toDate()?.time
+                if (outgoing.getString("status") == "rejected" && rejectedAt != null) {
+                    val waitMillis = rejectedAt + REJECT_COOLDOWN_MILLIS - System.currentTimeMillis()
+                    if (waitMillis > 0) {
+                        val days = (waitMillis + DAY_MILLIS - 1) / DAY_MILLIS
+                        return@checks Tasks.forException(IllegalStateException("지금은 이 사용자에게 다시 요청할 수 없어요. ${days}일 후에 다시 시도해 주세요."))
+                    }
+                }
                 val targetNickname = lookup.result.getString("nickname") ?: nickname
                 val cleanup = db.batch()
                 listOf(outgoing, incoming).filter { it.exists() }.forEach { cleanup.delete(it.reference) }
@@ -154,6 +163,12 @@ class SocialRepository {
         batch.delete(db.collection("friendships").document(pairId(uid, friendUid)))
         batch.delete(db.collection("users").document(uid).collection("friendSettings").document(friendUid))
         return batch.commit()
+    }
+
+    companion object {
+        private const val DAY_MILLIS = 24L * 60 * 60 * 1000
+        /** Keep in sync with the duration in firestore.rules (friendRequests delete). */
+        const val REJECT_COOLDOWN_MILLIS = 7 * DAY_MILLIS
     }
 
     private fun com.google.firebase.firestore.DocumentSnapshot.toFriendRequest(): FriendRequest? {
