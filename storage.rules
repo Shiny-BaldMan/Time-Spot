@@ -1,0 +1,39 @@
+rules_version = '2';
+
+// Capsule photos live at capsules/{ownerUid}/{capsuleId}/{0-4}.jpg.
+// Friends may read them only under the same conditions as the capsule itself
+// (see firestore.rules canRead): shared with them, still friends, and opened by server time.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /capsules/{ownerUid}/{capsuleId}/{file} {
+      function signedIn() { return request.auth != null; }
+      function isOwner() { return signedIn() && request.auth.uid == ownerUid; }
+      function capsule() {
+        return firestore.get(/databases/(default)/documents/capsules/$(capsuleId)).data;
+      }
+      function areFriends(uidA, uidB) {
+        return firestore.exists(/databases/(default)/documents/friendships/$(uidA + '__' + uidB))
+          || firestore.exists(/databases/(default)/documents/friendships/$(uidB + '__' + uidA));
+      }
+      function friendCanRead() {
+        return signedIn()
+          && capsule().ownerUid == ownerUid
+          && request.auth.uid in capsule().sharedWith
+          && areFriends(ownerUid, request.auth.uid)
+          && capsule().opensAt <= request.time;
+      }
+
+      allow read: if isOwner() || friendCanRead();
+      allow create: if isOwner()
+        && file.matches('[0-4][.]jpg')
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update: if false;
+      allow delete: if isOwner();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

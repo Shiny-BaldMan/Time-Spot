@@ -149,8 +149,10 @@ service cloud.firestore {
     match /capsules/{capsuleId} {
       function validCapsule() {
         return request.resource.data.keys().hasOnly([
-          'ownerUid', 'ownerNickname', 'title', 'place', 'content', 'opensAt', 'sharedWith', 'createdAt', 'lat', 'lng'
+          'ownerUid', 'ownerNickname', 'title', 'place', 'content', 'opensAt', 'sharedWith', 'createdAt', 'lat', 'lng', 'photoPaths'
         ])
+          && (!('photoPaths' in request.resource.data)
+            || (request.resource.data.photoPaths is list && request.resource.data.photoPaths.size() <= 5))
           && request.resource.data.ownerUid == request.auth.uid
           && request.resource.data.ownerNickname is string
           && request.resource.data.title is string
