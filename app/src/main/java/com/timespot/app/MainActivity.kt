@@ -25,6 +25,8 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.doOnPreDraw
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
@@ -35,6 +37,9 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.io.File
 
 /**
  * Single-activity UI built in code. Screens: splash, auth, map, capsules (list/compose/detail), friends, settings.
@@ -58,6 +63,12 @@ class MainActivity : AppCompatActivity() {
     private var screen = "home"
     private val dates = SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.KOREA)
     private val selectedFriendIds = linkedSetOf<String>()
+    private val localPhotos by lazy { LocalPhotoStore(File(filesDir, "capsule_photos")) }
+    private val photoWork = Executors.newSingleThreadExecutor()
+    private var onPhotosPicked: ((List<Uri>) -> Unit)? = null
+    private val photoPicker = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(CapsulePhotos.MAX_PHOTOS)
+    ) { uris -> onPhotosPicked?.invoke(uris) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -469,6 +480,15 @@ class MainActivity : AppCompatActivity() {
                 }, opensAt.get(Calendar.HOUR_OF_DAY), opensAt.get(Calendar.MINUTE), true).show()
             }, opensAt.get(Calendar.YEAR), opensAt.get(Calendar.MONTH), opensAt.get(Calendar.DAY_OF_MONTH)).show()
         }
+        val photoRow = PhotoPickerRow(this, button("") {
+            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        })
+        body.addView(photoRow.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+        onPhotosPicked = { picked ->
+            if (screen == "compose" && picked.isNotEmpty() && photoRow.add(picked)) {
+                Toast.makeText(this, "최대 ${CapsulePhotos.MAX_PHOTOS}장까지 넣을 수 있어요.", Toast.LENGTH_SHORT).show()
+            }
+        }
         selectedFriendIds.clear()
         var friendsReady = accounts.currentUser == null
         var saveButton: Button? = null
@@ -528,40 +548,68 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }.apply { isEnabled = false }
         }
+        fun restoreSaveButton() {
+            saveButton?.isEnabled = true
+            saveButton?.text = "캡슐 저장"
+            photoRow.setEnabled(true)
+        }
         fun storeCapsule(lat: Double, lng: Double) {
             val titleValue = title.text.toString().trim()
             val placeValue = place.text.toString().trim()
             val contentValue = content.text.toString().trim()
-            if (accounts.currentUser != null) {
-                saveButton?.isEnabled = false
-                capsuleStore.create(
-                    titleValue,
-                    placeValue,
-                    contentValue,
-                    opensAt.timeInMillis,
-                    selectedFriendIds.toList(),
-                    lat,
-                    lng
-                ).addOnCompleteListener { task ->
-                    if (isFinishing || isDestroyed || screen != "compose") return@addOnCompleteListener
-                    if (task.isSuccessful) capsuleList() else {
-                        saveButton?.isEnabled = true
-                        Toast.makeText(this, accounts.errorMessage(task.exception), Toast.LENGTH_LONG).show()
+            val uris = photoRow.uris.toList()
+            val signedIn = accounts.currentUser != null
+            saveButton?.isEnabled = false
+            photoRow.setEnabled(false)
+            if (uris.isNotEmpty()) saveButton?.text = "사진 준비 중…"
+            // Decoding and compressing photos is too slow for the main thread.
+            photoWork.execute {
+                val prepared = runCatching {
+                    val bytes = uris.map { CapsulePhotos.compress(this, it) }
+                    if (signedIn) bytes to emptyList() else bytes to localPhotos.save(UUID.randomUUID().toString(), bytes)
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || screen != "compose") return@runOnUiThread
+                    val (photos, localPaths) = prepared.getOrElse { error ->
+                        restoreSaveButton()
+                        Toast.makeText(this, error.message ?: "사진을 읽을 수 없어요.", Toast.LENGTH_LONG).show()
+                        return@runOnUiThread
+                    }
+                    if (signedIn) {
+                        capsuleStore.create(
+                            titleValue,
+                            placeValue,
+                            contentValue,
+                            opensAt.timeInMillis,
+                            selectedFriendIds.toList(),
+                            lat,
+                            lng,
+                            photos
+                        ) { current, total -> saveButton?.text = "사진 올리는 중 $current/$total…" }
+                            .addOnCompleteListener { task ->
+                                if (isFinishing || isDestroyed || screen != "compose") return@addOnCompleteListener
+                                if (task.isSuccessful) capsuleList() else {
+                                    restoreSaveButton()
+                                    Toast.makeText(this, accounts.errorMessage(task.exception), Toast.LENGTH_LONG).show()
+                                }
+                            }
+                    } else {
+                        val items = capsules()
+                        val newCapsule = JSONObject().apply {
+                            put("title", titleValue)
+                            put("place", placeValue)
+                            put("content", contentValue)
+                            put("opensAt", opensAt.timeInMillis)
+                            put("createdAt", System.currentTimeMillis())
+                            put("lat", lat)
+                            put("lng", lng)
+                            put("photos", JSONArray(localPaths))
+                        }
+                        items.put(newCapsule)
+                        prefs.edit().putString("capsules", items.toString()).apply()
+                        capsuleList()
                     }
                 }
-            } else {
-                val items = capsules()
-                val newCapsule = JSONObject().apply {
-                    put("title", titleValue)
-                    put("place", placeValue)
-                    put("content", contentValue)
-                    put("opensAt", opensAt.timeInMillis)
-                    put("lat", lat)
-                    put("lng", lng)
-                }
-                items.put(newCapsule)
-                prefs.edit().putString("capsules", items.toString()).apply()
-                capsuleList()
             }
         }
 
@@ -934,6 +982,7 @@ class MainActivity : AppCompatActivity() {
                             val current = capsules()
                             val kept = JSONArray()
                             for (i in 0 until current.length()) if (i != index) kept.put(current.get(i))
+                            localPhotos.delete(photoRefsOf(item))
                             prefs.edit().putString("capsules", kept.toString()).apply()
                             capsuleList()
                         }
@@ -981,6 +1030,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun capsules() = JSONArray(prefs.getString("capsules", "[]") ?: "[]")
+    private fun photoRefsOf(item: JSONObject): List<String> {
+        val photos = item.optJSONArray("photos") ?: return emptyList()
+        return CapsulePhotos.photoPathsFrom((0 until photos.length()).map { photos.opt(it) })
+    }
     private fun label(value: String, size: Int = 16): TextView = TextView(this).apply {
         text = value
         textSize = size.toFloat()
@@ -1027,6 +1080,8 @@ class MainActivity : AppCompatActivity() {
         if (screen == "map" && mapWebView != null) startLocationUpdates()
     }
     override fun onDestroy() {
+        photoWork.shutdown()
+        onPhotosPicked = null
         locationTracker.release()
         mapWebView?.apply { stopLoading(); destroy() }
         mapWebView = null
