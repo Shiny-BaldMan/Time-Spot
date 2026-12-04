@@ -210,7 +210,7 @@ class MainActivity : AppCompatActivity() {
         initialMessage?.let { message(it) }
     }
 
-    private fun page(name: String, title: String, subtitle: String) {
+    private fun page(name: String, title: String, subtitle: String, showTitle: Boolean = true) {
         timer?.cancel()
         stopLocationUpdates()
         mapWebView?.apply { stopLoading(); destroy() }
@@ -287,7 +287,7 @@ class MainActivity : AppCompatActivity() {
             pageScroll?.setPadding(0, 0, 0, (ime.bottom - bars.bottom).coerceAtLeast(0))
             insets
         }
-        label(title, 26)
+        if (showTitle) label(title, 26)
         if (subtitle.isNotBlank()) label(subtitle, 15)
     }
     private fun home() {
@@ -701,26 +701,38 @@ class MainActivity : AppCompatActivity() {
         if (!friendsReady) saveButton?.isEnabled = false
     }
 
-    private fun detail(item: JSONObject) {
-        val remaining = item.getLong("opensAt") - System.currentTimeMillis()
-        page("detail", if (remaining > 0) "아직 잠긴 기억" else item.getString("title"),
-            "열람 시간: ${dates.format(item.getLong("opensAt"))}")
-        if (remaining > 0) {
-            val countdown = label("", 24)
-            fun update(milliseconds: Long) {
-                val seconds = (milliseconds + 999) / 1000
-                countdown.text = "${seconds / 86400}일 ${seconds / 3600 % 24}시간 ${seconds / 60 % 60}분 ${seconds % 60}초 남음"
-            }
-            update(remaining)
-            label("약속한 시간이 되면 내용을 확인할 수 있어요.")
-            timer = object : CountDownTimer(remaining, 1000) {
-                override fun onTick(millisUntilFinished: Long) = update(millisUntilFinished)
-                override fun onFinish() = detail(item)
-            }.start()
-        } else {
-            label(item.getString("place"), 20)
-            label(item.getString("content"), 18)
+    private fun detail(item: CapsuleDetail, loader: PhotoLoader) {
+        val remaining = item.opensAtMillis - System.currentTimeMillis()
+        if (remaining <= 0) {
+            page("detail", item.title, "", showTitle = false)
+            renderOpenDetail(this, body, item, loader)
+            return
         }
+        page("detail", "아직 잠긴 기억", "열람 시간: ${dates.format(item.opensAtMillis)}")
+        val countdown = label("", 24)
+        fun update(milliseconds: Long) {
+            val seconds = (milliseconds + 999) / 1000
+            countdown.text = "${seconds / 86400}일 ${seconds / 3600 % 24}시간 ${seconds / 60 % 60}분 ${seconds % 60}초 남음"
+        }
+        update(remaining)
+        label("약속한 시간이 되면 내용을 확인할 수 있어요.")
+        CapsuleDetailText.lockedPhotoHint(item.photoRefs.size, item.isOwn)?.let { label("🖼 $it", 15) }
+        timer = object : CountDownTimer(remaining, 1000) {
+            override fun onTick(millisUntilFinished: Long) = update(millisUntilFinished)
+            // A friend's locked capsule was listed without its content, so reload to read it.
+            override fun onFinish() = if (item.isOwn) detail(item, loader) else capsuleList()
+        }.start()
+    }
+
+    private val localPhotoLoader = PhotoLoader { ref, done ->
+        photoWork.execute {
+            val bytes = runCatching { localPhotos.load(ref) }.getOrNull()
+            runOnUiThread { done(bytes) }
+        }
+    }
+
+    private val cloudPhotoLoader = PhotoLoader { ref, done ->
+        capsuleStore.loadPhoto(ref).addOnCompleteListener { task -> done(if (task.isSuccessful) task.result else null) }
     }
 
     private fun friends() {
@@ -975,7 +987,18 @@ class MainActivity : AppCompatActivity() {
                 owner = null,
                 place = item.optString("place"),
                 opensAt = opensAt,
-                open = { detail(item) },
+                open = {
+                    detail(CapsuleDetail(
+                        title = item.getString("title"),
+                        sharedBy = null,
+                        place = item.optString("place"),
+                        content = item.optString("content"),
+                        opensAtMillis = opensAt,
+                        createdAtMillis = if (item.has("createdAt")) item.getLong("createdAt") else null,
+                        photoRefs = photoRefsOf(item),
+                        isOwn = true
+                    ), localPhotoLoader)
+                },
                 delete = if (opensAt <= now) {
                     {
                         confirmCapsuleDelete("'${item.getString("title")}' 캡슐을 삭제할까요?\n삭제한 캡슐은 되돌릴 수 없어요.") {
@@ -1003,9 +1026,16 @@ class MainActivity : AppCompatActivity() {
                 place = item.place.ifBlank { if (own) "" else "열람 시간이 되면 공개돼요" },
                 opensAt = item.opensAtMillis,
                 open = {
-                    val title = if (own) item.title else "${item.ownerNickname}님의 캡슐 · ${item.title}"
-                    detail(JSONObject().put("title", title).put("place", item.place)
-                        .put("content", item.content).put("opensAt", item.opensAtMillis))
+                    detail(CapsuleDetail(
+                        title = item.title,
+                        sharedBy = if (own) null else item.ownerNickname,
+                        place = item.place,
+                        content = item.content,
+                        opensAtMillis = item.opensAtMillis,
+                        createdAtMillis = item.createdAtMillis,
+                        photoRefs = item.photoPaths,
+                        isOwn = own
+                    ), cloudPhotoLoader)
                 },
                 delete = if (item.opensAtMillis <= now) {
                     {
