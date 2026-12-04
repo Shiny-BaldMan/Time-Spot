@@ -1297,7 +1297,8 @@ class MainActivity : AppCompatActivity() {
                     row.addView(TextView(this).apply {
                         text = request.fromNickname
                         textSize = 16f
-                        setTextColor(getColor(R.color.spot_ink))
+                        // The dialog background follows light/dark mode, so use the matching text color.
+                        setTextColor(com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface))
                         gravity = Gravity.CENTER_VERTICAL
                     }, LinearLayout.LayoutParams(0, dp(48), 1f))
                     fun actionButton(title: String, action: () -> Unit) = com.google.android.material.button.MaterialButton(this).apply {
