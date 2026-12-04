@@ -1297,7 +1297,8 @@ class MainActivity : AppCompatActivity() {
                     row.addView(TextView(this).apply {
                         text = request.fromNickname
                         textSize = 16f
-                        setTextColor(getColor(R.color.spot_ink))
+                        // The dialog background follows light/dark mode, so use the matching text color.
+                        setTextColor(com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface))
                         gravity = Gravity.CENTER_VERTICAL
                     }, LinearLayout.LayoutParams(0, dp(48), 1f))
                     fun actionButton(title: String, action: () -> Unit) = com.google.android.material.button.MaterialButton(this).apply {
@@ -1477,6 +1478,9 @@ class MainActivity : AppCompatActivity() {
     }
     private fun field(hintText: String, limit: Int, multiline: Boolean = false) = EditText(this).apply {
         hint = hintText
+        // Keep the guide text gray and what the user types black.
+        setHintTextColor(getColor(R.color.spot_muted))
+        setTextColor(getColor(R.color.black))
         inputType = android.text.InputType.TYPE_CLASS_TEXT or
             (if (multiline) android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE else android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
         minLines = if (multiline) 4 else 1

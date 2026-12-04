@@ -98,7 +98,12 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt'])
         && request.resource.data.status in ['accepted', 'rejected']
         && request.resource.data.respondedAt == request.time;
-      allow delete: if false;
+      // Answered requests may be cleared by either side once they are no longer friends,
+      // so that a new request can be sent. Pending requests cannot be deleted.
+      allow delete: if signedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)
+        && resource.data.status in ['accepted', 'rejected']
+        && !areFriends(resource.data.fromUid, resource.data.toUid);
     }
 
     match /friendships/{friendshipId} {
