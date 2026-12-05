@@ -444,12 +444,13 @@ class MainActivity : AppCompatActivity() {
         if (screen != "map") return
         val map = mapWebView ?: return
         val recenter = recenterRequested
-        locationStatus?.text = if (recenter) "현재 위치로 이동했어요." else "현재 위치를 지도에 표시했어요."
         val previous = lastRenderedLocation
         // Passive updates are throttled so the map doesn't jump while the user is panning;
-        // an explicit button press always recenters.
+        // an explicit button press always recenters. A throttled update leaves the status text alone,
+        // so the fix LocationTracker.start() redelivers right after a recenter can't overwrite it.
         if (!recenter && previous != null && previous.distanceTo(location) < 75f && System.currentTimeMillis() - lastMapLoadAt < 30_000L) return
         recenterRequested = false
+        locationStatus?.text = if (recenter) "현재 위치로 이동했어요." else "현재 위치를 지도에 표시했어요."
         val lat = location.latitude.coerceIn(-85.0, 85.0)
         val lng = location.longitude.coerceIn(-180.0, 180.0)
         map.evaluateJavascript("updateMapLocation($lat, $lng)", null)
