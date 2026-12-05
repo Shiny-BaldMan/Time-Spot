@@ -57,6 +57,8 @@ class MainActivity : AppCompatActivity() {
     private var locationStatus: TextView? = null
     private var lastRenderedLocation: Location? = null
     private var lastMapLoadAt = 0L
+    /** Set by the "현재 위치로 이동" button: the next fix recenters the map even if it barely moved. */
+    private var recenterRequested = false
     private var selectedTab = R.id.nav_map
     private val locationTracker by lazy { LocationTracker(this) { renderCurrentLocation(it) } }
     private var timer: CountDownTimer? = null
@@ -296,7 +298,7 @@ class MainActivity : AppCompatActivity() {
         lastMapLoadAt = 0L
         page("map", "지도", "현재 위치를 중심으로 주변을 확인하세요.")
         locationStatus = label("현재 위치를 확인하고 있어요…", 14)
-        button("현재 위치로 이동") { requestCurrentLocation() }
+        button("현재 위치로 이동") { requestCurrentLocation(recenter = true) }
         if (!MapHtml.hasApiKey()) {
             locationStatus?.text = "지도 API 키가 설정되지 않았어요. local.properties에 MAPS_API_KEY를 추가해 주세요."
             return
@@ -413,19 +415,24 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun requestCurrentLocation() {
+    private fun requestCurrentLocation(recenter: Boolean = false) {
+        if (recenter) recenterRequested = true
         if (!locationTracker.hasAnyPermission()) {
             locationStatus?.text = "현재 위치를 지도에 표시하려면 위치 권한이 필요해요."
             requestLocationPermission()
             return
         }
+        // Recenter right away with the fix we already have, then keep listening for a fresher one.
+        if (recenter) locationTracker.lastLocation?.let { renderCurrentLocation(it) }
         startLocationUpdates()
     }
 
     private fun startLocationUpdates() {
         if (screen != "map" || mapWebView == null) return
         when (locationTracker.start()) {
-            LocationTracker.StartResult.STARTED, LocationTracker.StartResult.NO_PERMISSION -> Unit
+            LocationTracker.StartResult.STARTED ->
+                if (locationTracker.lastLocation == null) locationStatus?.text = "현재 위치를 찾는 중이에요…"
+            LocationTracker.StartResult.NO_PERMISSION -> Unit
             LocationTracker.StartResult.PROVIDERS_OFF ->
                 locationStatus?.text = "위치 서비스를 켜면 현재 위치를 표시할 수 있어요."
             LocationTracker.StartResult.SECURITY_ERROR ->
@@ -435,10 +442,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCurrentLocation(location: Location) {
         if (screen != "map") return
-        locationStatus?.text = "현재 위치를 지도에 표시했어요."
         val map = mapWebView ?: return
+        val recenter = recenterRequested
         val previous = lastRenderedLocation
-        if (previous != null && previous.distanceTo(location) < 75f && System.currentTimeMillis() - lastMapLoadAt < 30_000L) return
+        // Passive updates are throttled so the map doesn't jump while the user is panning;
+        // an explicit button press always recenters. A throttled update leaves the status text alone,
+        // so the fix LocationTracker.start() redelivers right after a recenter can't overwrite it.
+        if (!recenter && previous != null && previous.distanceTo(location) < 75f && System.currentTimeMillis() - lastMapLoadAt < 30_000L) return
+        recenterRequested = false
+        locationStatus?.text = if (recenter) "현재 위치로 이동했어요." else "현재 위치를 지도에 표시했어요."
         val lat = location.latitude.coerceIn(-85.0, 85.0)
         val lng = location.longitude.coerceIn(-180.0, 180.0)
         map.evaluateJavascript("updateMapLocation($lat, $lng)", null)
